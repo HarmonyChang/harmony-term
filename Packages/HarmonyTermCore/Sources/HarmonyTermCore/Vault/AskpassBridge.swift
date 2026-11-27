@@ -533,6 +533,30 @@ public final class AskpassBridgeServer: @unchecked Sendable {
             attributes: [.posixPermissions: 0o700]
         )
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: chosenDir.path)
+        cleanupStaleAskpassSockets(in: chosenDir)
         return chosenDir.appendingPathComponent(fileName, isDirectory: false).path
+    }
+
+    private func cleanupStaleAskpassSockets(in directory: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsSubdirectoryDescendants]
+        ) else {
+            return
+        }
+        let currentPID = getpid()
+        for url in entries {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("ap-"), name.hasSuffix(".sock") else { continue }
+            let parts = name.split(separator: "-")
+            guard parts.count >= 3, let pidValue = Int32(parts[1]), pidValue > 0, pidValue != currentPID else {
+                continue
+            }
+            if Darwin.kill(pidValue, 0) != 0 && errno == ESRCH {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 }

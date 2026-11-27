@@ -15,7 +15,7 @@
 | D02 | 2026-11-26 | 名称 | 仓库 / 目录 `harmony-term`，软件名 HarmonyTerm | 确定项目与产物统一命名 |
 | D03 | 2026-11-26 | 平台 | 仅 Apple Silicon（`arm64`），最低 macOS 26 | 聚焦原生 Apple Silicon 性能与 macOS 26 现代界面特性 |
 | D04 | 2026-11-26 | 技术栈 | Swift + SwiftUI，性能敏感部分用 AppKit | 放弃 Tauri / Electron：跨平台非目标，原生性能和系统集成更好 |
-| D05 | 2026-11-26 | SSH 实现 | 调用系统 OpenSSH（`/usr/bin/ssh`），使用 `-o ControlMaster=auto`（或独立 `ssh -M -N` 主连接）复用连接，登记活动 `ControlPath` 并在 App 退出时统一 `ssh -S <ctl> -O exit` 清理 | 完整兼容 `~/.ssh/config`、agent、ProxyJump、各类密钥和 2FA，避免多标签或 `ControlPersist` 下 `-M` 冲突与退出残留；放弃 Citadel（算法与认证覆盖不足）和 libssh2（C 桥接成本高） |
+| D05 | 2026-11-26 | SSH 实现 | 调用系统 OpenSSH（`/usr/bin/ssh`），使用 `-o ControlMaster=auto`（或独立 `ssh -M -N` 主连接）复用连接，登记活动 `ControlPath` 并在退出前检测存活 socket（存在活跃连接时弹窗确认），确认后同步执行 `ssh -S <ctl> -O exit` 与进程清理（2026-11-27 更新） | 完整兼容 `~/.ssh/config`、agent、ProxyJump、各类密钥和 2FA，避免多标签或 `ControlPersist` 下 `-M` 冲突与退出后后台进程残留；放弃 Citadel（算法与认证覆盖不足）和 libssh2（C 桥接成本高） |
 | D06 | 2026-11-26 | SFTP 实现 | 自实现 SFTP v3 客户端，跑在 `ssh -S <ctl> -s sftp` 的 stdio 上 | 与终端共用一条连接、只认证一次；协议文档完整 |
 | D07 | 2026-11-26 | 终端仿真 | SwiftTerm（MIT，持续维护） | 成熟、原生 AppKit 前端，已被多款商业 SSH 客户端使用 |
 | D08 | 2026-11-26 | 第三方依赖 | 直接依赖仅 SwiftTerm（锁定 `1.99.4`）；加密、SFTP、编辑器用系统框架实现 | 降低维护和供应链风险（SwiftPM 会解析 SwiftTerm 的间接包） |

@@ -35,6 +35,11 @@
 
 ## 最近完成
 
+- 2026-11-27 15:59 修复退出应用后 OpenSSH `ControlMaster` 后台残留与孤立 socket 问题：
+  - 将 `AppState.terminateObserver` 退出清理从异步 `Task` 改为基于 `NSApplicationDelegate.applicationShouldTerminate` 与 `MainActor.assumeIsolated` 的同步退出清理（含幂等防重入）；
+  - 当退出时仍存在存活的 `ControlMaster` socket、活动传输任务或未保存的远程编辑器标签时，弹出原生退出确认框并在确认「退出并清理」后同步终止连接与 socket；
+  - 为 `ControlMasterRegistry` 增加 `1.5–2.0` 秒短超时防卡死、`liveSocketPaths` 盘活校验与控制目录遍历兜底清理；在 `AskpassBridgeServer` 启动建连时自动清理对应进程已退出的历史 `ap-*.sock`。
+
 - 2026-11-27 14:43 完成第二轮代码审查边界修复与开源基线文档整理：
   - **SFTP 与编辑重连生命周期修复**：拆分 `askpass` 票据吊销与待保存凭据清理逻辑，在 SFTP 认证成功连接后及时落盘待保存凭据；调整编辑会话重连流程，保留 `FileManagerModel` 实例以防止已打开的远程 `EditorTabModel` 丢失底层连接引用，并在存在活跃文件面板或双栏窗口时自动重连 SFTP。
   - **并发超时、编辑器与 UI 细节修复**：将 `AskpassBridgeServer` 交互超时判定收敛至 `Box.stateLock` 原子裁决并区分超时文案；调整 `CodeEditorNSView` 文本同步时行号偏移计算顺序并改用 `lineRange` 兼容多种换行符；为 `DualPaneFileWindowView` 补充“全局密码锁未解锁”提示与解锁入口；清理无用状态与过期更新提示并精简 `AppSettings` 冗余字段。
@@ -48,5 +53,7 @@
 - 2026-11-26 23:44 完成 M0–M5 核心功能开发与集成打磨：交付基于 OpenSSH `ControlMaster` 复用的多标签终端与分屏、PBKDF2-SHA256 + AES-GCM 全局凭据保险库与 `harmony-askpass` 认证桥、多请求流水线 SFTP v3 双模式文件管理与断点续传、支持语法高亮与行级 Diff 的远程文本编辑器，以及 ProxyJump、端口转发、会话日志、快捷命令与 4 套主题自适应图标。
 
 ## 最近验证
+
+- 2026-11-27 16:02 退出清理与 socket 确认功能全量验证：`swift build --package-path Packages/HarmonyTermCore` 通过（`1.00s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零代码警告；静态检查 `App/` 硬编码颜色与原生 `SecureField` 均为 0 处；重装 `/Applications/HarmonyTerm.app` 并通过 `codesign --verify --deep --strict`，实测启动后经 `osascript` 正常退出时主进程、ControlMaster `[mux]` 进程与 `~/.harmony-term/cm/ap-*.sock` 全部同步清空（注：带活跃连接弹出 `NSAlert` 确认框路径通过代码审查与编译验证，实测为无活跃远程连接时的静默同步退出链路）。
 
 - 2026-11-27 14:47 完成第二轮代码审查修复与开源基线全量验证：`swift build --package-path Packages/HarmonyTermCore` 通过；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零代码警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField`、公开代码与文档零私人历史及过期引用；Release 产物已部署至 `.tmp/run/HarmonyTerm.app`（`HarmonyTerm` 与 `Contents/MacOS/harmony-askpass` 均为 `arm64` 可执行文件）。

@@ -1,18 +1,68 @@
+import AppKit
 import Darwin
 import HarmonyTermCore
 import SwiftUI
 
+@MainActor
+final class HarmonyTermAppDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: AppState?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let appState else { return .terminateNow }
+        let summary = appState.inspectQuitSummary()
+        guard summary.requiresConfirmation else {
+            appState.shutdownAllConnections()
+            return .terminateNow
+        }
+
+        sender.activate(ignoringOtherApps: true)
+
+        var details: [String] = []
+        if summary.liveControlSocketCount > 0 {
+            details.append("当前仍有 \(summary.liveControlSocketCount) 个活跃的 SSH 复用连接（ControlMaster Socket）正在运行。")
+        }
+        if summary.activeTransferCount > 0 {
+            details.append("当前仍有正在进行的 SFTP 文件传输。")
+        }
+        if summary.dirtyEditorCount > 0 {
+            details.append("当前有 \(summary.dirtyEditorCount) 个远程文件存在未保存修改。")
+        }
+        details.append("选择「退出并清理」将同步关闭所有连接与后台 Socket，避免残留后台进程。")
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "确定要退出 HarmonyTerm 吗？"
+        alert.informativeText = details.joined(separator: "\n")
+        alert.addButton(withTitle: "退出并清理")
+        let cancelButton = alert.addButton(withTitle: "取消")
+        cancelButton.keyEquivalent = "\u{1b}"
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            appState.shutdownAllConnections()
+            return .terminateNow
+        }
+        return .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        appState?.shutdownAllConnections()
+    }
+}
+
 /// HarmonyTerm 应用主入口。
 @main
 struct HarmonyTermApp: App {
+    @NSApplicationDelegateAdaptor(HarmonyTermAppDelegate.self) private var appDelegate
     @State private var themeManager: ThemeManager
     @State private var appState: AppState
 
     init() {
         _ = Darwin.signal(SIGPIPE, SIG_IGN)
         let tm = ThemeManager()
+        let state = AppState(themeManager: tm)
         _themeManager = State(initialValue: tm)
-        _appState = State(initialValue: AppState(themeManager: tm))
+        _appState = State(initialValue: state)
+        appDelegate.appState = state
     }
 
     var body: some Scene {
@@ -20,6 +70,9 @@ struct HarmonyTermApp: App {
             MainWindowView(appState: appState, themeManager: themeManager)
                 .frame(minWidth: 780, minHeight: 500)
                 .preferredColorScheme(themeManager.preferredColorScheme)
+                .onAppear {
+                    appDelegate.appState = appState
+                }
         }
         .defaultSize(width: 1140, height: 700)
         .commands {

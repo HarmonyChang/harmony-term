@@ -11,6 +11,16 @@ final class AppState {
         let completion: @Sendable (AskpassInteractiveAnswer) -> Void
     }
 
+    struct QuitCheckSummary {
+        let liveControlSocketCount: Int
+        let dirtyEditorCount: Int
+        let activeTransferCount: Int
+
+        var requiresConfirmation: Bool {
+            liveControlSocketCount > 0 || dirtyEditorCount > 0 || activeTransferCount > 0
+        }
+    }
+
     private struct PendingCredentialSave {
         let generation: Int
         let token: String
@@ -76,6 +86,7 @@ final class AppState {
     private var antiIdleTimer: Timer?
     private var idleLockTimer: Timer?
     private var activityMonitor: Any?
+    private var hasCompletedShutdown = false
 
     init(
         sessionStore: SessionStore = SessionStore(),
@@ -171,6 +182,9 @@ final class AppState {
                 revokeAskpassTicket(token)
             }
             return nil
+        }
+        if let sock = spec.controlSocketPath {
+            controlMasterRegistry.register(socketPath: sock)
         }
         return (SFTPLaunchConfiguration(launchSpec: spec), askpassConfig?.token)
     }
@@ -1216,13 +1230,26 @@ final class AppState {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.shutdownAllConnections()
             }
         }
     }
 
+    func inspectQuitSummary() -> QuitCheckSummary {
+        let liveSockets = controlMasterRegistry.liveSocketPaths()
+        let dirtyEditors = editorTabs.filter(\.isDirty).count
+        let activeTransfers = fileManagersBySessionID.values.filter(\.hasActiveTransfers).count
+        return QuitCheckSummary(
+            liveControlSocketCount: liveSockets.count,
+            dirtyEditorCount: dirtyEditors,
+            activeTransferCount: activeTransfers
+        )
+    }
+
     func shutdownAllConnections() {
+        guard !hasCompletedShutdown else { return }
+        hasCompletedShutdown = true
         networkMonitor.stop()
         antiIdleTimer?.invalidate()
         antiIdleTimer = nil
@@ -1239,6 +1266,10 @@ final class AppState {
         if let screenLockObserver {
             DistributedNotificationCenter.default().removeObserver(screenLockObserver)
             self.screenLockObserver = nil
+        }
+        if let terminateObserver {
+            NotificationCenter.default.removeObserver(terminateObserver)
+            self.terminateObserver = nil
         }
         for pending in pendingPrompts {
             pending.completion(AskpassInteractiveAnswer(approved: false))
