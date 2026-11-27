@@ -26,7 +26,8 @@
 ## 下一步：M6
 
 - [ ] 在真实测试服务器逐项验收 M1–M5 全部功能（写入类测试仅在 `/tmp/harmony-term-test/` 下进行）
-- [ ] 根据实际服务器使用反馈持续完善交互与稳定性，并发布首个 GitHub Release
+- [x] 发布首个 GitHub Release（`v0.1.0`）
+- [ ] 根据实际服务器使用反馈持续完善交互与稳定性
 
 ## 待确认
 
@@ -34,6 +35,8 @@
 - SwiftTerm 与真实服务器体验：中文输入法与宽字符表现、4 套主题实际观感及真实主机联调，待 M6 真实服务器环境验收确认。
 
 ## 最近完成
+
+- 2026-11-27 16:06 完成 `v0.1.0`（Build `1`）打包与首个 GitHub Release 发布准备：生成包含 `.dmg`（拖拽安装镜像）、`.zip`（保留代码签名与扩展属性归档）与 `SHA256SUMS.txt` 的 Release 产物。
 
 - 2026-11-27 15:59 修复退出应用后 OpenSSH `ControlMaster` 后台残留与孤立 socket 问题：
   - 将 `AppState.terminateObserver` 退出清理从异步 `Task` 改为基于 `NSApplicationDelegate.applicationShouldTerminate` 与 `MainActor.assumeIsolated` 的同步退出清理（含幂等防重入）；
