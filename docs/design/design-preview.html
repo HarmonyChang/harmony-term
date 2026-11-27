@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+<style>
+  .app { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif; color: var(--text); font-size: 13px; }
+  .mono { font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace; }
+  .wall { background: var(--wall); border-radius: 18px; padding: 36px; overflow: hidden; }
+  .stage { position: relative; }
+  .scaler { transform-origin: top left; }
+  .win { width: 1100px; height: 640px; border-radius: 18px; background: var(--bgA); backdrop-filter: blur(30px) saturate(1.3);
+         border: 1px solid var(--border); box-shadow: var(--shadow); overflow: hidden; display: grid; grid-template-columns: 236px 1fr; }
+  .win.nosb { grid-template-columns: 1fr; }
+  .sidebar { margin: 8px 0 8px 8px; border-radius: 14px; background: var(--glass); border: 1px solid var(--glassBorder);
+             backdrop-filter: blur(24px) saturate(1.5); display: flex; flex-direction: column; overflow: hidden; }
+  .lights { display: flex; gap: 8px; padding: 14px 14px 10px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .search { margin: 4px 10px 8px; padding: 6px 10px; border-radius: 8px; background: var(--field); color: var(--muted); display: flex; gap: 8px; align-items: center; font-size: 12px; }
+  .kbd { margin-left: auto; font-size: 11px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); }
+  .group { padding: 10px 14px 4px; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .04em; }
+  .sess { margin: 1px 8px; padding: 6px 8px; border-radius: 8px; display: flex; align-items: center; gap: 8px; color: var(--text2); }
+  .sess.active { background: var(--sel); color: var(--text); }
+  .sess .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .5; }
+  .sess .dot.on { background: var(--success); opacity: 1; box-shadow: 0 0 6px var(--success); }
+  .sess .dot.warn { background: var(--warning); opacity: 1; }
+  .sess .host { margin-left: auto; font-size: 11px; color: var(--muted); }
+  .sbfoot { margin-top: auto; padding: 10px 14px; border-top: 1px solid var(--glassBorder); display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 12px; }
+  .main { display: flex; flex-direction: column; min-width: 0; }
+  .toolbar { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 12px; }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; color: var(--text2); font-size: 12px; }
+  .tab.active { background: var(--elev); color: var(--text); box-shadow: 0 1px 0 var(--glassBorder) inset, 0 1px 3px rgba(0,0,0,.15); }
+  .tab .x { color: var(--muted); font-size: 11px; }
+  .tbtn { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--text2); }
+  .tbtn.on { background: var(--sel); color: var(--accent); }
+  .capsule { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--glass); border: 1px solid var(--glassBorder); }
+  .content { flex: 1; display: flex; min-height: 0; margin: 0 8px; gap: 8px; }
+  .term { flex: 1; border-radius: 12px; background: var(--termbg); border: 1px solid var(--border); padding: 12px 14px; font-size: 12px; line-height: 1.6; color: var(--termfg); overflow: hidden; white-space: pre; }
+  .panel { width: 360px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+  .phead { padding: 8px 10px; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); }
+  .crumb { flex: 1; font-size: 12px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .crumb b { color: var(--text); font-weight: 600; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--sel); color: var(--accent); white-space: nowrap; }
+  .frow { display: grid; grid-template-columns: 18px 1fr 64px 92px; gap: 8px; align-items: center; padding: 5px 10px; font-size: 12px; color: var(--text2); }
+  .frow.h { font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
+  .frow.sel { background: var(--sel); color: var(--text); }
+  .frow .n { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .frow .s, .frow .d { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ico-dir { color: var(--accent); } .ico-file { color: var(--muted); }
+  .queue { margin-top: auto; border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .qi { font-size: 11px; color: var(--text2); display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; }
+  .bar { grid-column: 1 / -1; height: 4px; border-radius: 4px; background: var(--field); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent2)); }
+  .status { height: 30px; display: flex; align-items: center; gap: 14px; padding: 0 16px; font-size: 11px; color: var(--muted); }
+  .status .ok { color: var(--success); }
+  .btn { padding: 6px 14px; border-radius: 8px; font-size: 12px; font-weight: 500; display: inline-flex; gap: 6px; align-items: center; }
+  .btn.p { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: var(--accentFg); }
+  .btn.s { background: var(--elev); color: var(--text); border: 1px solid var(--border); }
+  .btn.g { color: var(--text2); }
+  .field { padding: 7px 10px; border-radius: 8px; background: var(--field); border: 1px solid var(--border); color: var(--text); font-size: 12px; }
+  .field.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--sel); }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; display: inline-flex; gap: 5px; align-items: center; }
+  .sw { border-radius: 10px; height: 54px; border: 1px solid var(--border); position: relative; }
+  .swl { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .logo-mark { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), var(--accent2)); display: grid; place-items: center; color: var(--accentFg); font-weight: 800; font-size: 12px; }
+  .a0{color:var(--a0)}.a1{color:var(--a1)}.a2{color:var(--a2)}.a3{color:var(--a3)}.a4{color:var(--a4)}.a5{color:var(--a5)}.a6{color:var(--a6)}.a7{color:var(--a7)}
+  .a8{color:var(--a8)}.a9{color:var(--a9)}.a10{color:var(--a10)}.a11{color:var(--a11)}.a12{color:var(--a12)}.a13{color:var(--a13)}.a14{color:var(--a14)}.a15{color:var(--a15)}
+  .cursor { background: var(--accent); color: var(--termbg); }
+  /* dual pane */
+  .dual { flex: 1; display: grid; grid-template-columns: 1fr 44px 1fr; gap: 0; min-height: 0; margin: 0 8px; }
+  .pane { border-radius: 12px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+  .mid { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; }
+  .qbox { margin: 8px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); padding: 8px 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; }
+  /* editor */
+  .ed { flex: 1; display: grid; grid-template-columns: 44px 1fr; border-radius: 12px; background: var(--termbg); border: 1px solid var(--border); overflow: hidden; font-size: 12px; line-height: 1.7; }
+  .ln { text-align: right; padding: 12px 10px 12px 0; color: var(--muted); opacity: .7; white-space: pre; border-right: 1px solid var(--border); }
+  .code { padding: 12px 14px; white-space: pre; color: var(--termfg); }
+  .hl { background: var(--sel); display: inline-block; width: 100%; }
+  .banner { margin: 0 8px 8px; padding: 7px 12px; border-radius: 10px; font-size: 12px; display: flex; gap: 10px; align-items: center; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent); }
+  /* overlays */
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(14px); }
+  .card { width: 360px; border-radius: 18px; background: var(--glass); border: 1px solid var(--glassBorder); box-shadow: var(--shadow); padding: 28px; backdrop-filter: blur(30px) saturate(1.4); }
+  .palette { width: 560px; border-radius: 16px; background: var(--glass); border: 1px solid var(--glassBorder); box-shadow: var(--shadow); overflow: hidden; backdrop-filter: blur(30px) saturate(1.4); }
+  .pitem { display: flex; gap: 10px; align-items: center; padding: 8px 14px; color: var(--text2); font-size: 13px; }
+  .pitem.sel { background: var(--sel); color: var(--text); }
+  .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--card); border: 1px solid var(--border); }
+  .seg button { padding: 4px 12px; border-radius: 7px; font-size: 12px; color: var(--muted-foreground); }
+  .seg button.on { background: var(--primary); color: var(--primary-foreground); }
+</style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-0 m-0">
+<div class="max-w-[1240px] mx-auto px-6 py-6 space-y-8">
+
+  <header class="space-y-3">
+    <h1 class="text-xl font-semibold">HarmonyTerm 设计预览</h1>
+    <p class="text-[var(--muted-foreground)] text-sm">切换色系和明暗模式，所有窗口模型实时更新。所有界面均为设计稿，实际实现以 SwiftUI / AppKit 原生控件为准。</p>
+    <div class="sticky top-0 z-10 flex flex-wrap gap-4 items-center py-3 bg-[var(--background)] border-b border-[var(--border)]">
+      <div class="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">色系
+        <div class="seg" id="segPalette">
+          <button data-v="aurora" class="on">极光青 Aurora（默认）</button>
+          <button data-v="nebula">星夜紫 Nebula</button>
+          <button data-v="ember">琥珀 Ember</button>
+          <button data-v="graphite">石墨 Graphite</button>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">模式
+        <div class="seg" id="segMode">
+          <button data-v="dark" class="on">深色</button>
+          <button data-v="light">浅色</button>
+        </div>
+      </div>
+      <span id="paletteDesc" class="text-xs text-[var(--muted-foreground)]"></span>
+    </div>
+  </header>
+
+  <div id="mock" class="app space-y-10">
+
+    <!-- 1. Palette -->
+    <section class="space-y-3">
+      <h2 class="text-base font-semibold text-[var(--foreground)]">1. 色板</h2>
+      <div class="rounded-2xl border border-[var(--border)] p-5 space-y-5" style="background:var(--bg)">
+        <div>
+          <div class="text-xs mb-2" style="color:var(--muted)">界面层级与文字</div>
+          <div class="grid grid-cols-8 gap-3" id="swUI"></div>
+        </div>
+        <div>
+          <div class="text-xs mb-2" style="color:var(--muted)">强调色与状态色</div>
+          <div class="grid grid-cols-8 gap-3" id="swAccent"></div>
+        </div>
+        <div>
+          <div class="text-xs mb-2" style="color:var(--muted)">终端 ANSI 16 色（上排普通，下排高亮）</div>
+          <div class="grid grid-cols-8 gap-2" id="swAnsi"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Style A -->
+    <section class="space-y-3">
+      <div>
+        <h2 class="text-base font-semibold text-[var(--foreground)]">2. 文件管理样式 A：停靠在会话标签内</h2>
+        <p class="text-sm text-[var(--muted-foreground)] mt-1">终端与文件面板同屏，共用连接；面板可放右侧或底部，<span class="mono">⌘⇧F</span> 切换显示，可一键弹出为独立窗口。适合“边敲命令边传文件、改配置”。</p>
+      </div>
+      <div class="wall stage"><div class="scaler">
+        <div class="win">
+          <aside class="sidebar">
+            <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+            <div class="search"><span>⌕</span>搜索会话<span class="kbd">⌘K</span></div>
+            <div class="group">生产环境</div>
+            <div class="sess active"><span class="dot on"></span>prod-web-01<span class="host mono">10.0.1.21</span></div>
+            <div class="sess"><span class="dot on"></span>prod-db-01<span class="host mono">10.0.1.31</span></div>
+            <div class="sess"><span class="dot"></span>prod-cache<span class="host mono">10.0.1.41</span></div>
+            <div class="group">测试环境</div>
+            <div class="sess"><span class="dot warn"></span>test-01<span class="host mono">192.168.8.11</span></div>
+            <div class="sess"><span class="dot"></span>k8s-master<span class="host mono">192.168.8.20</span></div>
+            <div class="group">本地</div>
+            <div class="sess"><span class="dot"></span>zsh · ~/IdeaProjects</div>
+            <div class="sbfoot"><div class="logo-mark mono">&gt;_</div><span>HarmonyTerm</span><span class="ml-auto">⚙</span></div>
+          </aside>
+          <div class="main">
+            <div class="toolbar">
+              <div class="tab active"><span class="sess" style="padding:0;margin:0"><span class="dot on"></span></span>prod-web-01<span class="x">✕</span></div>
+              <div class="tab"><span class="sess" style="padding:0;margin:0"><span class="dot on"></span></span>prod-db-01<span class="x">✕</span></div>
+              <div class="tab">zsh<span class="x">✕</span></div>
+              <div class="tbtn">＋</div>
+              <div class="ml-auto capsule">
+                <div class="tbtn">⫿</div><div class="tbtn on" title="文件面板">▤</div><div class="tbtn">⇄</div><div class="tbtn">⋯</div>
+              </div>
+            </div>
+            <div class="content">
+              <div class="term mono" id="termA"></div>
+              <div class="panel">
+                <div class="phead">
+                  <span class="crumb">/ var / www / <b>html</b></span>
+                  <span class="pill">跟随终端</span>
+                </div>
+                <div class="phead" style="gap:4px">
+                  <div class="tbtn" title="上传">⇡</div><div class="tbtn" title="下载">⇣</div><div class="tbtn" title="新建文件夹">⊞</div><div class="tbtn" title="刷新">↻</div>
+                  <div class="ml-auto field" style="padding:3px 8px;font-size:11px;width:120px;color:var(--muted)">筛选文件</div>
+                  <div class="tbtn" title="弹出为独立窗口">⧉</div>
+                </div>
+                <div class="frow h"><span></span><span>名称</span><span class="s">大小</span><span class="d">修改时间</span></div>
+                <div id="filesA"></div>
+                <div class="queue">
+                  <div class="qi"><span>⇡ dist.tar.gz → /var/www/html</span><span class="mono">68% · 12.4 MB/s</span><div class="bar"><i style="width:68%"></i></div></div>
+                  <div class="qi"><span>⇣ access.log</span><span class="mono" style="color:var(--success)">完成</span><div class="bar"><i style="width:100%"></i></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="status">
+              <span class="ok">● 已连接</span><span class="mono">harmony@10.0.1.21:22</span><span>保活 30s</span>
+              <span class="ml-auto">UTF-8</span><span class="mono">132×38</span>
+            </div>
+          </div>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- 3. Style B -->
+    <section class="space-y-3">
+      <div>
+        <h2 class="text-base font-semibold text-[var(--foreground)]">3. 文件管理样式 B：独立双栏窗口（WinSCP 模式）</h2>
+        <p class="text-sm text-[var(--muted-foreground)] mt-1">从会话标签点击「文件」打开独立窗口，左本地右远程，底部为传输队列；仍复用该会话的连接，不重复登录。适合批量上传下载、整理目录。</p>
+      </div>
+      <div class="wall stage"><div class="scaler">
+        <div class="win nosb">
+          <div class="main">
+            <div class="toolbar" style="height:50px">
+              <div class="lights" style="padding:0 10px 0 4px"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+              <div class="font-semibold" style="color:var(--text)">文件管理</div>
+              <div class="pill" style="margin-left:6px"><span style="color:var(--success)">●</span> prod-web-01</div>
+              <div class="ml-auto capsule"><div class="tbtn">⇡</div><div class="tbtn">⇣</div><div class="tbtn">⇆</div><div class="tbtn">⊞</div><div class="tbtn">↻</div></div>
+              <div class="capsule"><div class="tbtn on">☰</div><div class="tbtn">▦</div></div>
+              <div class="field" style="padding:5px 10px;width:180px;color:var(--muted)">⌕ 搜索</div>
+            </div>
+            <div class="dual">
+              <div class="pane">
+                <div class="phead"><span class="crumb">本机 · ~ / Projects / <b>site</b></span></div>
+                <div class="frow h"><span></span><span>名称</span><span class="s">大小</span><span class="d">修改时间</span></div>
+                <div id="filesLocal"></div>
+              </div>
+              <div class="mid">
+                <div class="tbtn on">→</div><div class="tbtn">←</div>
+              </div>
+              <div class="pane">
+                <div class="phead"><span class="crumb">prod-web-01 · / var / www / <b>html</b></span><span class="pill">跟随终端</span></div>
+                <div class="frow h"><span></span><span>名称</span><span class="s">大小</span><span class="d">修改时间</span></div>
+                <div id="filesB"></div>
+              </div>
+            </div>
+            <div class="qbox">
+              <div class="qi"><span>⇡ dist.tar.gz → /var/www/html</span><span class="mono">68% · 12.4 MB/s · 剩余 3s</span><div class="bar"><i style="width:68%"></i></div></div>
+              <div class="qi"><span>⇡ assets/（214 个文件）</span><span class="mono">等待中</span><div class="bar"><i style="width:0%"></i></div></div>
+            </div>
+            <div class="status" style="height:26px"><span>本机 18 项 · 已选 1 项</span><span class="ml-auto">远程 12 项 · 剩余空间 41.2 GB</span></div>
+          </div>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- 4. Editor -->
+    <section class="space-y-3">
+      <div>
+        <h2 class="text-base font-semibold text-[var(--foreground)]">4. 内置编辑器</h2>
+        <p class="text-sm text-[var(--muted-foreground)] mt-1">双击远程文本文件即在新标签中打开，<span class="mono">⌘S</span> 直接写回服务器；远端被修改时顶部提示冲突。</p>
+      </div>
+      <div class="wall stage"><div class="scaler">
+        <div class="win">
+          <aside class="sidebar">
+            <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+            <div class="search"><span>⌕</span>搜索会话<span class="kbd">⌘K</span></div>
+            <div class="group">生产环境</div>
+            <div class="sess active"><span class="dot on"></span>prod-web-01<span class="host mono">10.0.1.21</span></div>
+            <div class="sess"><span class="dot on"></span>prod-db-01<span class="host mono">10.0.1.31</span></div>
+            <div class="group">测试环境</div>
+            <div class="sess"><span class="dot warn"></span>test-01<span class="host mono">192.168.8.11</span></div>
+            <div class="sbfoot"><div class="logo-mark mono">&gt;_</div><span>HarmonyTerm</span><span class="ml-auto">⚙</span></div>
+          </aside>
+          <div class="main">
+            <div class="toolbar">
+              <div class="tab"><span class="sess" style="padding:0;margin:0"><span class="dot on"></span></span>prod-web-01<span class="x">✕</span></div>
+              <div class="tab active"><span style="color:var(--accent)">✎</span>nginx.conf<span style="color:var(--accent)">●</span></div>
+              <div class="ml-auto capsule"><div class="tbtn">⌕</div><div class="tbtn">⋯</div></div>
+              <div class="btn p" style="padding:5px 12px">⌘S 保存到服务器</div>
+            </div>
+            <div class="banner">⚠ 远程文件在你打开后被修改（2 分钟前）。<span class="ml-auto underline">查看差异</span><span class="underline">覆盖</span><span class="underline">重新加载</span></div>
+            <div class="content">
+              <div class="ed mono"><div class="ln" id="edLn"></div><div class="code" id="edCode"></div></div>
+            </div>
+            <div class="status">
+              <span class="mono">/etc/nginx/nginx.conf</span><span>Nginx</span><span>UTF-8</span><span>LF</span><span>行 12，列 18</span>
+              <span class="ml-auto">-rw-r--r-- root:root</span>
+            </div>
+          </div>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- 5. Lock + Palette -->
+    <section class="space-y-3">
+      <h2 class="text-base font-semibold text-[var(--foreground)]">5. 主密码锁屏与 ⌘K 命令面板</h2>
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <div class="wall" style="position:relative;height:420px;padding:0">
+          <div class="overlay" style="border-radius:18px">
+            <div class="card text-center space-y-4">
+              <div class="logo-mark mono mx-auto" style="width:64px;height:64px;border-radius:16px;font-size:24px">&gt;_</div>
+              <div><div class="text-lg font-semibold" style="color:var(--text)">HarmonyTerm 已锁定</div>
+              <div class="text-xs mt-1" style="color:var(--muted)">输入主密码以解锁已保存的连接与凭据</div></div>
+              <div class="field focus text-left mono">••••••••••••<span style="color:var(--accent)">|</span></div>
+              <div class="btn p w-full justify-center" style="display:flex">解锁</div>
+              <div class="text-xs" style="color:var(--accent)">使用 Touch ID 解锁</div>
+            </div>
+          </div>
+        </div>
+        <div class="wall" style="position:relative;height:420px;padding:0">
+          <div class="overlay" style="border-radius:18px;align-items:start;padding-top:48px">
+            <div class="palette">
+              <div style="padding:14px 16px;border-bottom:1px solid var(--glassBorder);display:flex;gap:10px;align-items:center">
+                <span style="color:var(--muted)">⌕</span><span style="color:var(--text);font-size:15px">prod</span><span style="color:var(--accent)">|</span>
+                <span class="kbd" style="margin-left:auto">esc</span>
+              </div>
+              <div class="group" style="padding-top:8px">会话</div>
+              <div class="pitem sel"><span class="dot" style="width:7px;height:7px;border-radius:50%;background:var(--success)"></span><span><b>prod</b>-web-01</span><span class="ml-auto text-xs mono" style="color:var(--muted)">生产环境 · 10.0.1.21</span><span class="kbd">↵</span></div>
+              <div class="pitem"><span style="width:7px;height:7px;border-radius:50%;background:var(--success)"></span><span><b>prod</b>-db-01</span><span class="ml-auto text-xs mono" style="color:var(--muted)">生产环境 · 10.0.1.31</span></div>
+              <div class="pitem"><span style="width:7px;height:7px;border-radius:50%;background:var(--muted)"></span><span><b>prod</b>-cache</span><span class="ml-auto text-xs mono" style="color:var(--muted)">生产环境 · 10.0.1.41</span></div>
+              <div class="group">操作</div>
+              <div class="pitem"><span style="color:var(--accent)">▤</span><span>在 <b>prod</b>-web-01 中打开文件管理</span><span class="kbd" style="margin-left:auto">⌘⇧F</span></div>
+              <div class="pitem"><span style="color:var(--accent)">⇄</span>新建端口转发…</div>
+              <div class="pitem" style="padding-bottom:12px"><span style="color:var(--accent)">＋</span>新建本地终端<span class="kbd" style="margin-left:auto">⌘T</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Components -->
+    <section class="space-y-3">
+      <h2 class="text-base font-semibold text-[var(--foreground)]">6. 组件与字体</h2>
+      <div class="rounded-2xl border border-[var(--border)] p-6 grid grid-cols-1 lg:grid-cols-2 gap-8" style="background:var(--bg)">
+        <div class="space-y-4">
+          <div class="flex gap-3 items-center flex-wrap"><span class="btn p">连接</span><span class="btn s">编辑会话</span><span class="btn g">取消</span></div>
+          <div class="flex gap-3 items-center flex-wrap">
+            <span class="badge" style="background:color-mix(in srgb,var(--success) 15%,transparent);color:var(--success)">● 已连接</span>
+            <span class="badge" style="background:color-mix(in srgb,var(--warning) 15%,transparent);color:var(--warning)">◌ 重连中</span>
+            <span class="badge" style="background:color-mix(in srgb,var(--error) 15%,transparent);color:var(--error)">● 已断开</span>
+            <span class="badge" style="background:var(--sel);color:var(--accent)">跟随终端</span>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="field">harmony</div><div class="field focus">10.0.1.21</div>
+          </div>
+          <div class="qi" style="font-size:12px"><span>上传 dist.tar.gz</span><span class="mono">68%</span><div class="bar"><i style="width:68%"></i></div></div>
+        </div>
+        <div class="space-y-3" style="color:var(--text)">
+          <div class="text-2xl font-semibold">HarmonyTerm 标题 · SF Pro 22</div>
+          <div class="text-sm" style="color:var(--text2)">正文 13 pt：会话列表、面板、设置项使用系统字体，中文回退苹方。</div>
+          <div class="text-xs" style="color:var(--muted)">辅助 11 pt：时间、大小、主机地址等次要信息。</div>
+          <div class="mono text-sm p-3 rounded-lg" style="background:var(--termbg);color:var(--termfg);border:1px solid var(--border)">终端 / 编辑器：默认 SF Mono 13（支持自定义软件与终端字体）<br><span class="a2">harmony@prod</span>:<span class="a4">~</span>$ echo "0O 1lI {}[] =&gt; !="</div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+const ANSI_DARK = {
+  aurora: ['#1B2630','#F87171','#34D399','#FBBF24','#60A5FA','#C084FC','#2DD4BF','#CBD5DC','#4B5D6B','#FCA5A5','#6EE7B7','#FDE68A','#93C5FD','#D8B4FE','#5EEAD4','#F1F5F9'],
+  nebula: ['#211E2E','#FB7185','#4ADE80','#FACC15','#818CF8','#E879F9','#67E8F9','#D4D0E2','#4E4966','#FDA4AF','#86EFAC','#FDE047','#A5B4FC','#F0ABFC','#A5F3FC','#F5F3FA'],
+  ember:  ['#2A2521','#EF6B5B','#A3C76D','#F5B841','#7FA7D9','#D38FC6','#6CC5B0','#D9D0C4','#5A5048','#F4948A','#BFDA8E','#F8CF72','#A3C2E6','#E2B0D9','#94D8C7','#F7F2EA'],
+  graphite: ['#262626','#F87171','#A3E635','#FBBF24','#60A5FA','#C084FC','#22D3EE','#D4D4D4','#525252','#FCA5A5','#BEF264','#FDE68A','#93C5FD','#D8B4FE','#67E8F9','#FAFAFA'],
+};
+const ANSI_LIGHT = {
+  aurora: ['#1C2B35','#DC2626','#059669','#B45309','#2563EB','#9333EA','#0D9488','#64748B','#475569','#EF4444','#10B981','#D97706','#3B82F6','#A855F7','#14B8A6','#94A3B8'],
+  nebula: ['#1F1B2E','#E11D48','#16A34A','#A16207','#4F46E5','#C026D3','#0891B2','#6B6585','#4A4560','#F43F5E','#22C55E','#CA8A04','#6366F1','#D946EF','#06B6D4','#9C97B2'],
+  ember:  ['#2A2018','#C2410C','#4D7C0F','#B45309','#1D4ED8','#A21CAF','#0F766E','#78716C','#57534E','#EA580C','#65A30D','#D97706','#2563EB','#C026D3','#0D9488','#A8A29E'],
+  graphite: ['#171717','#DC2626','#4D7C0F','#A16207','#2563EB','#9333EA','#0E7490','#737373','#404040','#EF4444','#65A30D','#CA8A04','#3B82F6','#A855F7','#0891B2','#A3A3A3'],
+};
+const T = {
+  aurora: {
+    desc: '深墨蓝底 + 青绿到天蓝渐变：继承终端绿的辨识度，冷静、专业、长时间使用不刺眼。',
+    dark: { bg:'#0B1015', bgA:'rgba(11,16,21,.88)', surface:'#10171D', elev:'#18222B', border:'#22303A', field:'rgba(255,255,255,.05)',
+      glass:'rgba(22,32,40,.62)', glassBorder:'rgba(255,255,255,.08)', text:'#E6EDF3', text2:'#A3B3BF', muted:'#62737F',
+      accent:'#2DD4BF', accent2:'#38BDF8', accentFg:'#03201C', sel:'rgba(45,212,191,.14)', success:'#34D399', warning:'#FBBF24', error:'#F87171', info:'#60A5FA',
+      termbg:'#0A0F13', termfg:'#D7E2EA', shadow:'0 30px 80px rgba(0,0,0,.55)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(45,212,191,.38), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(56,189,248,.32), transparent 60%), #05080B' },
+    light:{ bg:'#F5F8FA', bgA:'rgba(245,248,250,.86)', surface:'#FFFFFF', elev:'#FFFFFF', border:'#DDE5EA', field:'rgba(15,26,34,.05)',
+      glass:'rgba(255,255,255,.62)', glassBorder:'rgba(15,26,34,.08)', text:'#0E1A22', text2:'#4A5C68', muted:'#8697A3',
+      accent:'#0D9488', accent2:'#0284C7', accentFg:'#FFFFFF', sel:'rgba(13,148,136,.12)', success:'#059669', warning:'#D97706', error:'#DC2626', info:'#2563EB',
+      termbg:'#FBFDFE', termfg:'#1C2B35', shadow:'0 30px 70px rgba(15,40,50,.18)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(45,212,191,.35), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(56,189,248,.30), transparent 60%), #E3EEF1' },
+  },
+  nebula: {
+    desc: '近黑紫底 + 紫罗兰到靛蓝渐变：现代开发工具常见风格（Raycast / Linear 一类），精致但辨识度一般。',
+    dark: { bg:'#0E0D14', bgA:'rgba(14,13,20,.88)', surface:'#13121B', elev:'#1C1A27', border:'#2A2738', field:'rgba(255,255,255,.05)',
+      glass:'rgba(30,27,44,.62)', glassBorder:'rgba(255,255,255,.08)', text:'#ECEAF4', text2:'#ADA8C2', muted:'#6C6784',
+      accent:'#A78BFA', accent2:'#6366F1', accentFg:'#FFFFFF', sel:'rgba(167,139,250,.16)', success:'#4ADE80', warning:'#FACC15', error:'#FB7185', info:'#818CF8',
+      termbg:'#0C0B11', termfg:'#DEDAEC', shadow:'0 30px 80px rgba(0,0,0,.55)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(167,139,250,.40), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(244,114,182,.25), transparent 60%), #07060B' },
+    light:{ bg:'#F7F6FB', bgA:'rgba(247,246,251,.86)', surface:'#FFFFFF', elev:'#FFFFFF', border:'#E4E1EE', field:'rgba(22,19,31,.05)',
+      glass:'rgba(255,255,255,.62)', glassBorder:'rgba(22,19,31,.08)', text:'#16131F', text2:'#545069', muted:'#928DA8',
+      accent:'#7C3AED', accent2:'#4F46E5', accentFg:'#FFFFFF', sel:'rgba(124,58,237,.10)', success:'#16A34A', warning:'#CA8A04', error:'#E11D48', info:'#4F46E5',
+      termbg:'#FCFBFE', termfg:'#1F1B2E', shadow:'0 30px 70px rgba(40,30,70,.18)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(167,139,250,.35), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(244,114,182,.22), transparent 60%), #ECE9F5' },
+  },
+  ember: {
+    desc: '暖石墨底 + 琥珀到橙色渐变：致敬琥珀色 CRT 终端，温暖有个性，夜间观感柔和。',
+    dark: { bg:'#121110', bgA:'rgba(18,17,16,.88)', surface:'#181614', elev:'#221F1C', border:'#302B26', field:'rgba(255,255,255,.05)',
+      glass:'rgba(36,32,28,.62)', glassBorder:'rgba(255,255,255,.08)', text:'#F2EEE8', text2:'#B8AFA4', muted:'#7A7068',
+      accent:'#F59E0B', accent2:'#F97316', accentFg:'#261400', sel:'rgba(245,158,11,.14)', success:'#A3C76D', warning:'#F5B841', error:'#EF6B5B', info:'#7FA7D9',
+      termbg:'#0F0E0D', termfg:'#E8E1D7', shadow:'0 30px 80px rgba(0,0,0,.55)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(245,158,11,.32), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(249,115,22,.25), transparent 60%), #0A0908' },
+    light:{ bg:'#FAF8F5', bgA:'rgba(250,248,245,.86)', surface:'#FFFFFF', elev:'#FFFFFF', border:'#E9E3DB', field:'rgba(31,26,21,.05)',
+      glass:'rgba(255,255,255,.62)', glassBorder:'rgba(31,26,21,.08)', text:'#1F1A15', text2:'#5E554B', muted:'#9A9086',
+      accent:'#D97706', accent2:'#EA580C', accentFg:'#FFFFFF', sel:'rgba(217,119,6,.12)', success:'#4D7C0F', warning:'#B45309', error:'#C2410C', info:'#1D4ED8',
+      termbg:'#FFFDFA', termfg:'#2A2018', shadow:'0 30px 70px rgba(60,40,20,.18)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(245,158,11,.30), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(249,115,22,.22), transparent 60%), #F1EBE3' },
+  },
+  graphite: {
+    desc: '纯黑白灰 + 极少量青柠绿点缀：Vercel / Geist 式极简，信息密度高、零干扰，适合专注型使用。',
+    dark: { bg:'#0A0A0A', bgA:'rgba(10,10,10,.9)', surface:'#111111', elev:'#1A1A1A', border:'#262626', field:'rgba(255,255,255,.05)',
+      glass:'rgba(28,28,28,.62)', glassBorder:'rgba(255,255,255,.08)', text:'#EDEDED', text2:'#A1A1A1', muted:'#6B6B6B',
+      accent:'#FAFAFA', accent2:'#A1A1AA', accentFg:'#0A0A0A', sel:'rgba(255,255,255,.08)', success:'#A3E635', warning:'#FBBF24', error:'#F87171', info:'#60A5FA',
+      termbg:'#080808', termfg:'#E5E5E5', shadow:'0 30px 80px rgba(0,0,0,.6)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(255,255,255,.14), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(163,230,53,.10), transparent 60%), #000000' },
+    light:{ bg:'#FAFAFA', bgA:'rgba(250,250,250,.88)', surface:'#FFFFFF', elev:'#FFFFFF', border:'#E5E5E5', field:'rgba(0,0,0,.04)',
+      glass:'rgba(255,255,255,.65)', glassBorder:'rgba(0,0,0,.08)', text:'#0A0A0A', text2:'#525252', muted:'#A3A3A3',
+      accent:'#171717', accent2:'#525252', accentFg:'#FFFFFF', sel:'rgba(0,0,0,.06)', success:'#4D7C0F', warning:'#B45309', error:'#DC2626', info:'#2563EB',
+      termbg:'#FFFFFF', termfg:'#171717', shadow:'0 30px 70px rgba(0,0,0,.14)',
+      wall:'radial-gradient(900px 500px at 8% 0%, rgba(0,0,0,.08), transparent 60%), radial-gradient(800px 500px at 95% 100%, rgba(163,230,53,.18), transparent 60%), #EDEDED' },
+  },
+};
+const state = { p: 'aurora', m: 'dark' };
+
+function apply() {
+  const t = T[state.p][state.m];
+  const ansi = (state.m === 'dark' ? ANSI_DARK : ANSI_LIGHT)[state.p];
+  const el = document.getElementById('mock');
+  Object.entries(t).forEach(([k, v]) => el.style.setProperty('--' + k, v));
+  ansi.forEach((c, i) => el.style.setProperty('--a' + i, c));
+  document.getElementById('paletteDesc').textContent = T[state.p].desc;
+  const sw = (id, items) => document.getElementById(id).innerHTML = items.map(([n, k]) =>
+    `<div><div class="sw" style="background:var(--${k})"></div><div class="swl">${n}<br><span class="mono">${t[k] || ''}</span></div></div>`).join('');
+  sw('swUI', [['窗口背景','bg'],['面板','surface'],['浮层','elev'],['边框','border'],['终端背景','termbg'],['主文字','text'],['次要文字','text2'],['弱化文字','muted']]);
+  sw('swAccent', [['强调色','accent'],['强调色 2','accent2'],['选中','sel'],['成功','success'],['警告','warning'],['错误','error'],['信息','info'],['终端前景','termfg']]);
+  document.getElementById('swAnsi').innerHTML = ansi.map((c, i) =>
+    `<div><div class="sw" style="height:34px;background:${c}"></div><div class="swl mono">${i} ${c}</div></div>`).join('');
+}
+
+const termLines = [
+  '<span class="a8">Last login: Thu Nov 26 19:20:11 2026 from 10.0.0.12</span>',
+  '<span class="a2">harmony@prod-web-01</span>:<span class="a4">~</span>$ systemctl status nginx',
+  '<span class="a2">●</span> nginx.service - A high performance web server',
+  '     Loaded: loaded (/lib/systemd/system/nginx.service; <span class="a2">enabled</span>)',
+  '     Active: <span class="a10">active (running)</span> since Mon 2026-11-24 09:12:03 CST; 2 days ago',
+  '   Main PID: 1123 (nginx)',
+  '<span class="a2">harmony@prod-web-01</span>:<span class="a4">~</span>$ cd /var/www/html &amp;&amp; ls -la',
+  'total 32',
+  'drwxr-xr-x 5 www-data www-data 4096 Nov 25 18:02 <span class="a12">.</span>',
+  'drwxr-xr-x 3 www-data www-data 4096 Nov 20 10:11 <span class="a12">assets</span>',
+  '-rw-r--r-- 1 www-data www-data  812 Nov 25 18:02 index.html',
+  '-rwxr-xr-x 1 harmony  harmony   286 Nov 22 14:30 <span class="a10">deploy.sh</span>',
+  '<span class="a2">harmony@prod-web-01</span>:<span class="a4">/var/www/html</span>$ tail -n 3 /var/log/nginx/error.log',
+  '<span class="a3">2026/11/26 19:18:42 [warn]</span> 1123#1123: upstream response is buffered',
+  '<span class="a1">2026/11/26 19:19:03 [error]</span> 1124#1124: connect() failed (111)',
+  '<span class="a6">2026/11/26 19:19:30 [notice]</span> 1123#1123: signal process started',
+  '<span class="a2">harmony@prod-web-01</span>:<span class="a4">/var/www/html</span>$ <span class="cursor"> </span>',
+];
+document.getElementById('termA').innerHTML = termLines.join('\n');
+
+const dirI = '<span class="ico-dir">▰</span>', fileI = '<span class="ico-file">▭</span>';
+const rows = (list, selIdx) => list.map(([d, n, s, t], i) =>
+  `<div class="frow ${i === selIdx ? 'sel' : ''}">${d ? dirI : fileI}<span class="n">${n}</span><span class="s">${s}</span><span class="d">${t}</span></div>`).join('');
+const remote = [[1,'..','',''],[1,'assets','—','11-20 10:11'],[1,'uploads','—','11-25 09:40'],[1,'vendor','—','11-18 16:02'],
+  [0,'index.html','812 B','11-25 18:02'],[0,'deploy.sh','286 B','11-22 14:30'],[0,'.env.production','1.2 KB','11-21 11:05'],
+  [0,'robots.txt','64 B','10-30 08:12'],[0,'favicon.ico','15 KB','10-30 08:12'],[0,'sitemap.xml','4.8 KB','11-24 22:00']];
+const local = [[1,'..','',''],[1,'src','—','11-26 18:40'],[1,'public','—','11-24 10:02'],[1,'dist','—','11-26 19:10'],
+  [0,'dist.tar.gz','8.4 MB','11-26 19:12'],[0,'package.json','1.6 KB','11-25 09:21'],[0,'vite.config.ts','742 B','11-12 15:44'],
+  [0,'README.md','3.1 KB','11-02 10:30'],[0,'.gitignore','128 B','10-28 09:00']];
+document.getElementById('filesA').innerHTML = rows(remote, 5);
+document.getElementById('filesB').innerHTML = rows(remote, -1);
+document.getElementById('filesLocal').innerHTML = rows(local, 4);
+
+const code = [
+  '<span class="a8"># /etc/nginx/nginx.conf</span>',
+  '<span class="a5">user</span> www-data;',
+  '<span class="a5">worker_processes</span> <span class="a3">auto</span>;',
+  '',
+  '<span class="a5">http</span> {',
+  '    <span class="a5">sendfile</span>        <span class="a3">on</span>;',
+  '    <span class="a5">keepalive_timeout</span> <span class="a11">65</span>;',
+  '    <span class="a5">include</span>         <span class="a2">/etc/nginx/mime.types</span>;',
+  '',
+  '    <span class="a5">server</span> {',
+  '        <span class="a5">listen</span>      <span class="a11">443</span> ssl http2;',
+  '<span class="hl">        <span class="a5">server_name</span> <span class="a2">harmony.example.com</span>;</span>',
+  '        <span class="a5">root</span>        <span class="a2">/var/www/html</span>;',
+  '',
+  '        <span class="a5">location</span> <span class="a6">/api/</span> {',
+  '            <span class="a5">proxy_pass</span> <span class="a2">http://127.0.0.1:8080</span>;',
+  '            <span class="a5">proxy_set_header</span> Host <span class="a4">$host</span>;',
+  '        }',
+  '    }',
+  '}',
+];
+document.getElementById('edCode').innerHTML = code.join('\n');
+document.getElementById('edLn').textContent = code.map((_, i) => i + 1).join('\n');
+
+function fit() {
+  document.querySelectorAll('.stage').forEach(st => {
+    const sc = st.querySelector('.scaler'); const w = sc.firstElementChild;
+    const avail = st.clientWidth - 72; const s = Math.min(1, avail / 1100);
+    sc.style.transform = `scale(${s})`; sc.style.width = '1100px'; sc.style.height = (w.offsetHeight * s) + 'px';
+  });
+}
+function seg(id, key) {
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.remove('on'));
+    b.classList.add('on'); state[key] = b.dataset.v; apply();
+  });
+}
+seg('segPalette', 'p'); seg('segMode', 'm');
+const [hp, hm] = location.hash.slice(1).split('-');
+if (T[hp]) { state.p = hp; document.querySelectorAll('#segPalette button').forEach(b => b.classList.toggle('on', b.dataset.v === hp)); }
+if (hm === 'light' || hm === 'dark') { state.m = hm; document.querySelectorAll('#segMode button').forEach(b => b.classList.toggle('on', b.dataset.v === hm)); }
+apply(); fit(); window.addEventListener('resize', fit);
+</script>
+</body>
+</html>

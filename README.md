@@ -1,0 +1,118 @@
+# HarmonyTerm
+
+简体中文 | [English](README.en.md)
+
+**HarmonyTerm** 是一款专为 **Apple Silicon（`arm64`）** 与 **macOS 26+** 打造的原生 **SSH 终端 + SFTP 文件管理 + 内置远程文本编辑器** 一体化客户端，基于 Swift 6、SwiftUI 与 AppKit 构建，面向开发者、运维与个人生产力场景，致力于替代 WindTerm、PuTTY 与 WinSCP 等跨平台或传统工具。
+
+> 当前已完成全部核心与进阶模块开发（多标签 / 分屏终端、SFTP v3 双形态文件管理、内置文本编辑器、全局加密保险库、端口转发与快捷命令等），正在持续打磨真实服务器交互体验。完整里程碑与验证记录见 [ROADMAP.md](ROADMAP.md) 。
+
+---
+
+## 核心特性
+
+### 1. 原生终端与 SSH 连接管理
+- **基于系统 OpenSSH**：直接调用 `/usr/bin/ssh`，原生兼容 `~/.ssh/config`、`ProxyJump`（`-J`）、SSH Agent、各类私钥与双重认证（2FA），并通过 `-o ControlMaster=auto` 复用连接，应用退出时自动统一清理控制 socket。
+- **高效会话与标签组织**：左侧浮动玻璃侧栏支持分组 / 收藏 / 搜索过滤与「待补全」标记；双击连接、单会话多开顺序编号（`Name`、`Name 2`）、进程 `exit` 正常退出后自动关闭标签、左右 / 上下分屏（`⌘D` / `⌘⇧D`）。
+- **保活、防闲置与有限重连**：支持配置 `ServerAliveInterval`、`ServerAliveCountMax`、`ControlPersist` 及防闲置主动输入（应对服务器 `TMOUT`）；网络恢复或系统唤醒时自动加速重连，连续失败最多重连 5 次（`2 / 4 / 8 / 16 / 30` 秒退避）即停止。
+- **会话日志与快捷命令**：支持按窗格录制终端日志（自动剥离 ANSI 转义序列、`0600` 权限落盘及状态栏 `REC` 指示）、快捷命令收藏与一键发送、内置端口转发规则管理（`-O forward` / `-O cancel`）。
+
+### 2. 双形态 SFTP v3 文件管理
+- **零二次认证复用**：内置自研 SFTP v3 客户端，直接运行在活跃 `ControlMaster` 隧道的 `-s sftp` stdio 通道上，64 并发 × 32 KB 流水线高速读写与断点续传。
+- **样式 A（停靠面板）**：按 `⌘⇧F` 在终端右侧或底部展开，支持面包屑导航、过滤排序、OSC 7 跟随终端当前目录、从 Finder 直接拖拽上传及常见文件快捷打开。
+- **样式 B（独立双栏窗口）**：一键弹出本地 / 远端对称双栏视图，共享同一底层连接与 2 并发传输引擎（支持递归展开、防符号链接循环、5 种冲突策略与取消 / 重试）。
+
+### 3. 内置远程文本编辑器
+- **轻量原位编辑**：双击 SFTP 面板中的配置文件或日志直接打开，基于 `NSTextView` 与自定义行号标尺渲染，支持语法高亮（Shell、YAML、JSON、INI / Conf、Nginx、XML、Properties、纯文本）与查找替换（`⌘F`）。
+- **编解码与安全护栏**：自动识别并在保存时无损保留 UTF-8（含可选 BOM）、GB18030 / GBK、UTF-16 LE / BE、ISO Latin-1 编码及 `LF` / `CRLF` / `CR` 换行符；拦截二进制文件与超 10 MB 大文件；支持保留符号链接目标 inode 与权限的原地写回、可选保存 `.bak` 备份，以及远端修改冲突时的逐行差异对比（Diff）。
+
+### 4. 软件全局凭据保险库与 `harmony-askpass` 认证桥
+- **主密码加密保险库**：采用 PBKDF2-SHA256（600,000 次迭代）+ AES-GCM（带 AAD 完整性校验）加密保存登录密码与私钥口令，明文凭据绝不出现在日志、命令行参数、环境变量或 `UserDefaults` 中。
+- **内嵌 `harmony-askpass` 守护桥**：通过权限 `0700` / `0600` 的 Unix domain socket + `getpeereid()` 同用户校验与短期随机 token 通信，支持主机指纹首次确认（`SSH_ASKPASS_PROMPT=confirm`）、防错误密码死循环以及登录成功后延迟保存凭据；认证取消时立即吊销 token，不反复弹窗。
+- **全局锁与 Touch ID**：支持在「设置 → 安全」自定义无操作自动锁定时间（`5 分钟` / `10 分钟` / `20 分钟` / `30 分钟` / `不锁定`），支持 `⌘⇧L` 立即锁屏及可选 Touch ID 快速解屏（纯内存临时密封密钥）；锁屏期间仅遮挡界面，保持已有 SSH 连接与后台任务持续运行且解锁不触发重连。
+
+### 5. 主题、字体、会话导入与检查更新
+- **4 套主题 × 深浅色适配**：内置**极光青 Aurora**、**星夜紫 Nebula**、**琥珀 Ember**、**石墨 Graphite** 四套主题，实时同步 SwiftUI 界面、SwiftTerm 终端调色板（ANSI 16 色）、内置编辑器配色及 Dock 矢量图标。
+- **字体、导入与版本更新**：支持分别自定义界面与终端 / 编辑器等宽字体及字号、行高；支持只读导入 WindTerm 会话与 `~/.ssh/config`（带缺失用户名行内补全引导，不尝试破解第三方加密凭据）；支持在设置或应用菜单查看版本，并固定对接 [HarmonyChang/harmony-term](https://github.com/HarmonyChang/harmony-term) GitHub Releases 检查更新。
+
+---
+
+## 环境要求
+
+- **芯片架构**：Apple Silicon（`arm64`）
+- **操作系统**：macOS 26.0 或更高版本
+- **开发工具**：Xcode 27.2+（Swift 6.x）
+- **第三方依赖**：直接依赖仅 `SwiftTerm`（锁定 `1.99.4`），其余核心能力均基于 Apple 系统原生框架与 OpenSSH / SFTP 实现
+
+---
+
+## 获取源码与构建
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/HarmonyChang/harmony-term.git
+cd harmony-term
+
+# 2. 构建核心包（Swift Package）
+swift build --package-path Packages/HarmonyTermCore
+
+# 3. 构建 Debug 版本（macOS arm64）
+xcodebuild -project HarmonyTerm.xcodeproj -scheme HarmonyTerm -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath .tmp/build \
+  -skipPackagePluginValidation build
+
+# 4. 构建 Release 版本（macOS arm64）
+xcodebuild -project HarmonyTerm.xcodeproj -scheme HarmonyTerm -configuration Release \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath .tmp/build \
+  -skipPackagePluginValidation build
+```
+
+> 说明：命令行构建需添加 `-skipPackagePluginValidation` 以放行 `SwiftTermBuildInfoPlugin`；单元与集成测试类仅用于本地验证，不随公开仓库提交。
+
+---
+
+## 常用快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `⌘T` | 新建本地终端标签 |
+| `⌘N` | 新建 SSH / 本地会话 |
+| `⌘I` | 导入 WindTerm / `~/.ssh/config` 会话 |
+| `⌘K` | 打开命令面板 |
+| `⌘W` | 关闭当前终端 / 编辑器标签 |
+| `⌘D` / `⌘⇧D` | 当前终端左右分屏 / 上下分屏 |
+| `⌘⇧W` | 关闭当前分屏窗格 |
+| `⌘⇧F` | 显示 / 隐藏停靠 SFTP 文件面板 |
+| `⌘F` | 在当前终端或编辑器内查找 |
+| `⌘S` | 保存当前远程文件到服务器 |
+| `⌘⇧L` | 立即锁定 HarmonyTerm 软件界面 |
+| `⌘,` | 打开软件设置 |
+
+---
+
+## 目录结构
+
+```text
+harmony-term/
+├── App/                        # SwiftUI / AppKit 应用层（主窗口、终端、SFTP、编辑器、设置、主题）
+├── Packages/HarmonyTermCore/   # 核心业务库（模型、Vault、askpass、SSH、SFTP、编解码、更新检查）
+├── Tools/askpass/              # 内嵌到 .app/Contents/MacOS/harmony-askpass 的认证桥辅助可执行文件
+├── HarmonyTerm.xcodeproj/      # Xcode 工程与共享 Scheme
+├── docs/                       # 决策记录、开发计划、设计规范与交互预览
+├── AGENTS.md                   # 项目工程约定与安全红线
+└── ROADMAP.md                  # 里程碑进度与最近验证记录
+```
+
+---
+
+## 开源协议
+
+本项目采用 **MIT License** 开源协议，详情请查阅仓库根目录的 [LICENSE](LICENSE) 文件。
+
+---
+
+## 延伸文档
+
+- [项目进度与验证记录（ROADMAP）](ROADMAP.md)
+- [工程架构与开发计划](docs/development-plan.md)
+- [关键架构决策记录](docs/decisions.md)
+- [视觉设计规范](docs/design/design-spec.md) 与 [交互式预览](docs/design/design-preview.html)

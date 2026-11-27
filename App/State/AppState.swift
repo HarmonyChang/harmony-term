@@ -1,0 +1,1288 @@
+import AppKit
+import HarmonyTermCore
+
+/// 应用级状态管理：会话、标签页、凭据保险库、锁屏监控、askpass 认证桥与防 App Nap。
+@Observable
+@MainActor
+final class AppState {
+    struct PendingPromptItem: Identifiable {
+        let id: UUID
+        let prompt: AskpassInteractivePrompt
+        let completion: @Sendable (AskpassInteractiveAnswer) -> Void
+    }
+
+    private struct PendingCredentialSave {
+        let generation: Int
+        let token: String
+        let sessionID: UUID
+        let kind: AskpassPromptKind
+        let secret: String
+    }
+
+    let sessionStore: SessionStore
+    let portForwardStore: PortForwardStore
+    let quickCommandStore: QuickCommandStore
+    let controlMasterRegistry: ControlMasterRegistry
+    let themeManager: ThemeManager
+    let credentialVault: CredentialVault
+    let askpassServer: AskpassBridgeServer
+    private let networkMonitor = NetworkReachabilityMonitor()
+
+    var sessions: [Session] = []
+    var portForwardRules: [PortForwardRule] = []
+    var activeForwardIDs: Set<UUID> = []
+    var quickCommands: [QuickCommand] = []
+    var tabs: [TerminalTabModel] = []
+    var activeTabID: UUID?
+    var editorTabs: [EditorTabModel] = []
+    var activeEditorTabID: UUID?
+    var editorTabPendingClose: EditorTabModel?
+    var searchText: String = ""
+
+    var editingSession: Session?
+    var pendingSessionReconnectPrompt: Session?
+    var portForwardingSession: Session?
+    var isPresentingQuickCommands = false
+    var isPresentingNewSessionSheet = false
+    var isPresentingImportSheet = false
+    var isPresentingCommandPalette = false
+    var isPresentingAboutSheet = false
+    var triggerAutoUpdateCheckOnAbout = false
+    var terminalFocusNonce: Int = 0
+    var isFilePanelVisible = false
+    var filePanelDockEdge: FilePanelDockEdge = .trailing
+    private(set) var fileManagersBySessionID: [UUID: FileManagerModel] = [:]
+    private var openDualPaneWindowCounts: [UUID: Int] = [:]
+    var lastErrorMessage: String?
+
+    // MARK: - 保险库与锁屏状态
+
+    var isVaultInitialized: Bool
+    var isVaultUnlocked: Bool
+    var isScreenLocked: Bool = false
+    var unlockSheetMode: UnlockSheetMode?
+    var pendingSessionAfterUnlock: Session?
+    var pendingPrompts: [PendingPromptItem] = []
+
+    private var sealedSessionSecret: SealedSessionSecret?
+    private var lastUserActivityAt: Date = Date()
+    private var promptGenerationByToken: [String: Int] = [:]
+    private var pendingSavesByToken: [String: PendingCredentialSave] = [:]
+
+    private var appNapActivity: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var screenLockObserver: NSObjectProtocol?
+    private var antiIdleTimer: Timer?
+    private var idleLockTimer: Timer?
+    private var activityMonitor: Any?
+
+    init(
+        sessionStore: SessionStore = SessionStore(),
+        portForwardStore: PortForwardStore = PortForwardStore(),
+        quickCommandStore: QuickCommandStore = QuickCommandStore(),
+        controlMasterRegistry: ControlMasterRegistry = ControlMasterRegistry(),
+        credentialVault: CredentialVault = CredentialVault(),
+        themeManager: ThemeManager
+    ) {
+        self.sessionStore = sessionStore
+        self.portForwardStore = portForwardStore
+        self.quickCommandStore = quickCommandStore
+        self.controlMasterRegistry = controlMasterRegistry
+        self.credentialVault = credentialVault
+        self.askpassServer = AskpassBridgeServer(vault: credentialVault)
+        self.themeManager = themeManager
+        self.isVaultInitialized = credentialVault.vaultExists
+        self.isVaultUnlocked = credentialVault.isUnlocked
+
+        loadSessions()
+        loadM5Stores()
+        configureAskpassServer()
+        startMonitoring()
+    }
+
+    var activeTab: TerminalTabModel? {
+        guard let activeTabID else { return nil }
+        return tabs.first { $0.id == activeTabID }
+    }
+
+    var activeEditorTab: EditorTabModel? {
+        guard let activeEditorTabID else { return nil }
+        return editorTabs.first { $0.id == activeEditorTabID }
+    }
+
+    var activeRemoteFileManager: FileManagerModel? {
+        if let editorTab = activeEditorTab {
+            return fileManager(for: editorTab.sessionID)
+        }
+        guard let tab = activeTab, tab.session.protocolType == .ssh else { return nil }
+        return fileManager(for: tab.session.id)
+    }
+
+    func fileManager(for sessionID: UUID) -> FileManagerModel? {
+        if let existing = fileManagersBySessionID[sessionID] {
+            return existing
+        }
+        guard let session = tabs.first(where: { $0.session.id == sessionID })?.session
+                ?? sessions.first(where: { $0.id == sessionID }),
+              session.protocolType == .ssh else {
+            return nil
+        }
+
+        guard let initial = makeSFTPLaunchConfiguration(for: session) else {
+            return nil
+        }
+
+        let title = session.name.isEmpty ? session.displayAddress : session.name
+        let model = FileManagerModel(
+            sessionID: session.id,
+            sessionTitle: title,
+            initialConfiguration: initial.config,
+            launchConfigProvider: { [weak self] in
+                guard let self,
+                      let currentSession = self.tabs.first(where: { $0.session.id == sessionID })?.session
+                          ?? self.sessions.first(where: { $0.id == sessionID }) else {
+                    return nil
+                }
+                return self.makeSFTPLaunchConfiguration(for: currentSession)
+            },
+            askpassTicketRevoker: { [weak self] token, clearPendingSaves in
+                self?.revokeAskpassTicket(token, clearPendingSaves: clearPendingSaves)
+            },
+            onAskpassConnectionSucceeded: { [weak self] token in
+                self?.commitPendingSFTPCredentialIfNeeded(token: token)
+            }
+        )
+        if let initialToken = initial.askpassToken {
+            revokeAskpassTicket(initialToken, clearPendingSaves: true)
+        }
+        fileManagersBySessionID[session.id] = model
+        return model
+    }
+
+    private func makeSFTPLaunchConfiguration(for session: Session) -> (config: SFTPLaunchConfiguration, askpassToken: String?)? {
+        let askpassConfig = makeAskpassConfig(for: session)
+        guard let spec = try? SSHCommandBuilder.buildSFTPLaunchSpec(
+            for: session,
+            defaultKeepAlive: themeManager.settings.defaultKeepAlive,
+            askpassConfig: askpassConfig
+        ) else {
+            if let token = askpassConfig?.token {
+                revokeAskpassTicket(token)
+            }
+            return nil
+        }
+        return (SFTPLaunchConfiguration(launchSpec: spec), askpassConfig?.token)
+    }
+
+    func requestFocusActiveTerminal() {
+        terminalFocusNonce &+= 1
+    }
+
+    func requestAccessToRemoteFileManager() -> Bool {
+        if credentialVault.vaultExists && !credentialVault.isUnlocked {
+            unlockSheetMode = .unlock
+            return false
+        }
+        return true
+    }
+
+    func registerDualPaneWindow(sessionID: UUID) {
+        openDualPaneWindowCounts[sessionID, default: 0] += 1
+    }
+
+    func unregisterDualPaneWindow(sessionID: UUID) {
+        let current = openDualPaneWindowCounts[sessionID] ?? 0
+        if current <= 1 {
+            openDualPaneWindowCounts.removeValue(forKey: sessionID)
+        } else {
+            openDualPaneWindowCounts[sessionID] = current - 1
+        }
+        cleanupUnusedFileManagerIfNeeded(for: sessionID)
+    }
+
+    private func cleanupUnusedFileManagerIfNeeded(for sessionID: UUID, force: Bool = false) {
+        if !force {
+            let hasTerminalTab = tabs.contains { $0.session.id == sessionID }
+            let hasEditorTab = editorTabs.contains { $0.sessionID == sessionID }
+            let hasDualPane = (openDualPaneWindowCounts[sessionID] ?? 0) > 0
+            let hasTransfers = fileManagersBySessionID[sessionID]?.hasActiveTransfers == true
+            if hasTerminalTab || hasEditorTab || hasDualPane || hasTransfers {
+                return
+            }
+        }
+        if let fm = fileManagersBySessionID.removeValue(forKey: sessionID) {
+            fm.disconnectImmediately()
+        }
+    }
+
+    func toggleFilePanel() {
+        let sshSessionID: UUID? = activeEditorTab?.sessionID
+            ?? (activeTab?.session.protocolType == .ssh ? activeTab?.session.id : nil)
+        guard sshSessionID != nil else {
+            isFilePanelVisible = false
+            return
+        }
+        guard requestAccessToRemoteFileManager() else {
+            return
+        }
+        isFilePanelVisible.toggle()
+    }
+
+    func handleTerminalDirectoryChanged(sessionID: UUID, directory: String?) {
+        guard let fm = fileManagersBySessionID[sessionID] else { return }
+        Task { @MainActor in
+            await fm.followTerminalOSC7(directory)
+        }
+    }
+
+    var activeInteractivePrompt: PendingPromptItem? {
+        pendingPrompts.first
+    }
+
+    var groupedSessions: [SessionGroup] {
+        SessionStore.groupedSessions(from: sessions, query: searchText)
+    }
+
+    func isSessionConnected(_ sessionID: UUID) -> ConnectionState? {
+        tabs.first(where: { $0.session.id == sessionID })?.connectionState
+    }
+
+    func savedCredentials(for sessionID: UUID) -> SessionCredentials? {
+        try? credentialVault.credentials(for: sessionID)
+    }
+
+    func loadSessions() {
+        do {
+            sessions = try sessionStore.load()
+        } catch {
+            lastErrorMessage = "加载会话失败：\(error.localizedDescription)"
+        }
+    }
+
+    func persistSessions() {
+        do {
+            try sessionStore.save(sessions)
+        } catch {
+            lastErrorMessage = "保存会话失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - 会话与标签操作
+
+    func openSession(_ session: Session) {
+        if session.needsCompletion {
+            editingSession = session
+            return
+        }
+
+        // 启动时不锁屏；仅在已开启软件全局密码锁且当前锁定时提示解锁。
+        if session.protocolType == .ssh, credentialVault.vaultExists, !credentialVault.isUnlocked {
+            pendingSessionAfterUnlock = session
+            unlockSheetMode = .unlock
+            return
+        }
+
+        launchTab(for: session)
+    }
+
+    private func launchTab(for session: Session) {
+        let existingNumbers: [Int]
+        if session.protocolType == .localShell {
+            existingNumbers = tabs.filter { $0.session.protocolType == .localShell }.map(\.instanceNumber)
+        } else {
+            existingNumbers = tabs.filter { $0.session.id == session.id }.map(\.instanceNumber)
+        }
+        let instanceNumber = TabTitleAllocator.nextInstanceNumber(existingNumbers: existingNumbers)
+
+        let tab = TerminalTabModel(
+            session: session,
+            instanceNumber: instanceNumber,
+            defaultKeepAlive: themeManager.settings.defaultKeepAlive,
+            autoReconnectEnabled: themeManager.settings.autoReconnect,
+            registry: controlMasterRegistry,
+            themeManager: themeManager,
+            askpassConfigProvider: { [weak self] targetSession in
+                self?.makeAskpassConfig(for: targetSession)
+            },
+            askpassTicketRevoker: { [weak self] token in
+                self?.revokeAskpassTicket(token)
+            },
+            onDirectoryChanged: { [weak self] sessionID, dir in
+                self?.handleTerminalDirectoryChanged(sessionID: sessionID, directory: dir)
+            },
+            canAutoReconnectNow: { [weak self] in
+                guard let self else { return false }
+                return !self.isScreenLocked && (!self.credentialVault.vaultExists || self.credentialVault.isUnlocked)
+            },
+            onFocusRequested: { [weak self] in
+                self?.requestFocusActiveTerminal()
+            }
+        )
+        tab.onAutoCloseRequested = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.handleCleanAutoClose(tabID: tab.id)
+        }
+        tabs.append(tab)
+        activeTabID = tab.id
+        activeEditorTabID = nil
+        requestFocusActiveTerminal()
+        tab.startIfNeeded(
+            defaultKeepAlive: themeManager.settings.defaultKeepAlive,
+            autoReconnectEnabled: themeManager.settings.autoReconnect
+        )
+        updateAppNapAssertion()
+    }
+
+    func openQuickLocalShell() {
+        let local = Session(
+            name: "zsh",
+            group: "",
+            protocolType: .localShell,
+            shellPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh",
+            shellArguments: ["-l"],
+            workingDirectory: "~"
+        )
+        openSession(local)
+    }
+
+    func closeTab(id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let tab = tabs.remove(at: index)
+        tab.terminateProcess()
+
+        if activeTabID == id {
+            if tabs.isEmpty {
+                activeTabID = nil
+            } else {
+                let nextIndex = min(index, tabs.count - 1)
+                activeTabID = tabs[nextIndex].id
+            }
+        }
+        cleanupUnusedFileManagerIfNeeded(for: tab.session.id)
+        updateAppNapAssertion()
+        requestFocusActiveTerminal()
+    }
+
+    func handleCleanAutoClose(tabID: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let tab = tabs[index]
+        if let survivingChild = tab.detachSplitPaneForPromotion() {
+            tab.terminateProcess()
+            survivingChild.onAutoCloseRequested = { [weak self, weak survivingChild] in
+                guard let self, let survivingChild else { return }
+                self.handleCleanAutoClose(tabID: survivingChild.id)
+            }
+            survivingChild.onFocusRequested = { [weak self] in
+                self?.requestFocusActiveTerminal()
+            }
+            tabs[index] = survivingChild
+            if activeTabID == tabID {
+                activeTabID = survivingChild.id
+            }
+            updateAppNapAssertion()
+            requestFocusActiveTerminal()
+        } else {
+            closeTab(id: tabID)
+        }
+    }
+
+    func closeActiveTab() {
+        if let activeEditorTabID {
+            requestCloseEditorTab(id: activeEditorTabID)
+            return
+        }
+        guard let activeTabID else { return }
+        closeTab(id: activeTabID)
+    }
+
+    func selectTerminalTab(id: UUID) {
+        activeTabID = id
+        activeEditorTabID = nil
+        requestFocusActiveTerminal()
+    }
+
+    func selectEditorTab(id: UUID) {
+        activeEditorTabID = id
+    }
+
+    func openRemoteFileInEditor(sessionID: UUID, remotePath: String) {
+        let normalized = SFTPPath.normalized(remotePath)
+        if let existing = editorTabs.first(where: { $0.sessionID == sessionID && $0.remotePath == normalized }) {
+            activeEditorTabID = existing.id
+            return
+        }
+        guard let fm = fileManager(for: sessionID) else { return }
+        let tab = EditorTabModel(
+            sessionID: sessionID,
+            sessionTitle: fm.sessionTitle,
+            remotePath: normalized,
+            fileManager: fm,
+            createBackupOnSave: themeManager.settings.editorCreateBackupOnSave
+        )
+        editorTabs.append(tab)
+        activeEditorTabID = tab.id
+        Task { @MainActor in
+            await tab.load()
+        }
+    }
+
+    func requestCloseEditorTab(id: UUID) {
+        guard let tab = editorTabs.first(where: { $0.id == id }) else { return }
+        if tab.isDirty {
+            activeEditorTabID = id
+            editorTabPendingClose = tab
+            return
+        }
+        forceCloseEditorTab(id: id)
+    }
+
+    func forceCloseEditorTab(id: UUID) {
+        guard let index = editorTabs.firstIndex(where: { $0.id == id }) else { return }
+        let removed = editorTabs.remove(at: index)
+        if editorTabPendingClose?.id == id {
+            editorTabPendingClose = nil
+        }
+        if activeEditorTabID == id {
+            if editorTabs.isEmpty {
+                activeEditorTabID = nil
+                requestFocusActiveTerminal()
+            } else {
+                let nextIndex = min(index, editorTabs.count - 1)
+                activeEditorTabID = editorTabs[nextIndex].id
+            }
+        }
+        cleanupUnusedFileManagerIfNeeded(for: removed.sessionID)
+    }
+
+    func saveActiveEditor() {
+        guard let tab = activeEditorTab else { return }
+        Task { @MainActor in
+            _ = await tab.save()
+        }
+    }
+
+    func reconnectTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        reconnectPane(tab.focusedPane)
+    }
+
+    func reconnectPane(_ pane: TerminalTabModel) {
+        if pane.session.protocolType == .ssh, credentialVault.vaultExists, !credentialVault.isUnlocked {
+            unlockSheetMode = .unlock
+            return
+        }
+        pane.reconnect(
+            defaultKeepAlive: themeManager.settings.defaultKeepAlive,
+            autoReconnectEnabled: themeManager.settings.autoReconnect
+        )
+        requestFocusActiveTerminal()
+    }
+
+    func saveSession(_ session: Session, credentials: SessionCredentials? = nil, shouldModifyCredentials: Bool = false) {
+        let oldSession = sessions.first(where: { $0.id == session.id })
+        var updated = session
+        updated.updatedAt = Date()
+        if let idx = sessions.firstIndex(where: { $0.id == updated.id }) {
+            sessions[idx] = updated
+        } else {
+            sessions.append(updated)
+        }
+        persistSessions()
+
+        if shouldModifyCredentials, credentialVault.isUnlocked {
+            do {
+                try credentialVault.setCredentials(credentials, for: updated.id)
+            } catch {
+                lastErrorMessage = "保存会话凭据失败：\(error.localizedDescription)"
+            }
+        }
+
+        let updatedTitle = updated.name.isEmpty ? updated.displayAddress : updated.name
+        for tab in tabs where tab.session.id == updated.id {
+            tab.applyUpdatedSession(updated)
+        }
+        if let fm = fileManagersBySessionID[updated.id] {
+            fm.sessionTitle = updatedTitle
+        }
+
+        let hasLiveConnection = tabs.contains(where: { $0.session.id == updated.id })
+            || (fileManagersBySessionID[updated.id]?.isConnected == true)
+        if hasLiveConnection,
+           let oldSession,
+           oldSession.hasConnectionRelevantChanges(comparedTo: updated) || shouldModifyCredentials {
+            pendingSessionReconnectPrompt = updated
+        }
+    }
+
+    func reconnectSessionAfterEdit(_ session: Session) {
+        pendingSessionReconnectPrompt = nil
+        var socketsToClose = Set<String>()
+        if session.protocolType == .ssh {
+            if let newSock = try? ControlPathManager.socketPath(for: session, ensureDirectory: false) {
+                socketsToClose.insert(newSock)
+            }
+            for tab in tabs where tab.session.id == session.id {
+                if let sock = tab.controlSocketPath {
+                    socketsToClose.insert(sock)
+                }
+                if let childSock = tab.splitPane?.controlSocketPath {
+                    socketsToClose.insert(childSock)
+                }
+            }
+        }
+        let shouldReconnectFileManager = (openDualPaneWindowCounts[session.id] ?? 0) > 0
+            || (isFilePanelVisible && activeRemoteFileManager?.sessionID == session.id)
+        fileManagersBySessionID[session.id]?.disconnectImmediately()
+        activeForwardIDs = activeForwardIDs.filter { id in
+            portForwardRules.first(where: { $0.id == id })?.sessionID != session.id
+        }
+
+        let reg = controlMasterRegistry
+        let socketList = Array(socketsToClose)
+        let keepAlive = themeManager.settings.defaultKeepAlive
+        let autoReconnect = themeManager.settings.autoReconnect
+
+        Task { @MainActor [weak self] in
+            if !socketList.isEmpty {
+                await Task.detached(priority: .userInitiated) {
+                    for sock in socketList {
+                        reg.closeMaster(socketPath: sock)
+                    }
+                }.value
+            }
+            guard let self else { return }
+            for tab in self.tabs where tab.session.id == session.id {
+                tab.applyUpdatedSession(session)
+                tab.reconnect(
+                    defaultKeepAlive: keepAlive,
+                    autoReconnectEnabled: autoReconnect
+                )
+                tab.splitPane?.reconnect(
+                    defaultKeepAlive: keepAlive,
+                    autoReconnectEnabled: autoReconnect
+                )
+            }
+            if shouldReconnectFileManager, let fm = self.fileManagersBySessionID[session.id] {
+                await fm.connectIfNeeded(navigateToHome: false)
+            }
+            self.requestFocusActiveTerminal()
+        }
+    }
+
+    func importSessions(_ imported: [Session]) {
+        guard !imported.isEmpty else { return }
+        sessions.append(contentsOf: imported)
+        persistSessions()
+    }
+
+    func deleteSession(id: UUID) {
+        let removedSession = sessions.first(where: { $0.id == id })
+        sessions.removeAll { $0.id == id }
+        persistSessions()
+        if credentialVault.isUnlocked {
+            try? credentialVault.setCredentials(nil, for: id)
+        }
+
+        let removedRules = portForwardRules.filter { $0.sessionID == id }
+        if !removedRules.isEmpty {
+            let activeRules = removedRules.filter { activeForwardIDs.contains($0.id) }
+            for rule in removedRules {
+                activeForwardIDs.remove(rule.id)
+            }
+            portForwardRules.removeAll { $0.sessionID == id }
+            persistPortForwards()
+            if !activeRules.isEmpty {
+                var candidateSockets = candidateControlSocketPaths(for: id)
+                if let removedSession,
+                   removedSession.protocolType == .ssh,
+                   let path = try? ControlPathManager.socketPath(for: removedSession, ensureDirectory: false),
+                   !candidateSockets.contains(path) {
+                    candidateSockets.append(path)
+                }
+                let reg = controlMasterRegistry
+                Task.detached(priority: .utility) {
+                    guard let sock = candidateSockets.first(where: { reg.checkMasterAlive(socketPath: $0) }) else {
+                        return
+                    }
+                    for rule in activeRules {
+                        try? PortForwardController.cancelForward(socketPath: sock, rule: rule)
+                    }
+                }
+            }
+        }
+        cleanupUnusedFileManagerIfNeeded(for: id, force: true)
+    }
+
+    func duplicateSession(_ session: Session) {
+        var copy = session
+        copy.id = UUID()
+        copy.name = "\(session.name) 副本"
+        copy.externalId = nil
+        copy.importSource = nil
+        copy.createdAt = Date()
+        copy.updatedAt = Date()
+        sessions.append(copy)
+        persistSessions()
+    }
+
+    func toggleFavorite(id: UUID) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[idx].isFavorite.toggle()
+        sessions[idx].updatedAt = Date()
+        persistSessions()
+    }
+
+    func showFindInActiveTerminal() {
+        if let activeEditorTab {
+            activeEditorTab.performFindAction(.showFindInterface)
+            return
+        }
+        activeTab?.focusedPane.showFindPanel()
+    }
+
+    func clearActiveTerminal() {
+        activeTab?.focusedPane.clearScreen()
+    }
+
+    // MARK: - 分屏、会话日志、端口转发与快捷命令
+
+    func splitActiveTab(axis: TerminalSplitAxis) {
+        guard let tab = activeTab else { return }
+        activeEditorTabID = nil
+        tab.split(axis: axis)
+    }
+
+    func closeActiveSplitPane() {
+        activeTab?.closeSplitPane()
+    }
+
+    func toggleLogOnActivePane() {
+        guard let pane = activeTab?.focusedPane else { return }
+        if pane.isLogging {
+            pane.stopSessionLog()
+        } else {
+            do {
+                _ = try pane.startSessionLog()
+            } catch {
+                lastErrorMessage = "启动会话日志失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func portForwardRules(for sessionID: UUID) -> [PortForwardRule] {
+        portForwardRules.filter { $0.sessionID == sessionID }
+    }
+
+    private func candidateControlSocketPaths(for sessionID: UUID) -> [String] {
+        var candidates: [String] = []
+        for tab in tabs where tab.session.id == sessionID {
+            if let sock = tab.controlSocketPath, !candidates.contains(sock) {
+                candidates.append(sock)
+            }
+            if let childSock = tab.splitPane?.controlSocketPath, !candidates.contains(childSock) {
+                candidates.append(childSock)
+            }
+        }
+        if let session = tabs.first(where: { $0.session.id == sessionID })?.session
+            ?? sessions.first(where: { $0.id == sessionID }),
+           session.protocolType == .ssh,
+           let path = try? ControlPathManager.socketPath(for: session, ensureDirectory: false),
+           !candidates.contains(path) {
+            candidates.append(path)
+        }
+        return candidates
+    }
+
+    func resolveLiveControlSocketPath(for sessionID: UUID) async -> String? {
+        let candidates = candidateControlSocketPaths(for: sessionID)
+        guard !candidates.isEmpty else { return nil }
+        let reg = controlMasterRegistry
+        return await Task.detached(priority: .userInitiated) {
+            candidates.first { reg.checkMasterAlive(socketPath: $0) }
+        }.value
+    }
+
+    func checkAliveControlMaster(for sessionID: UUID) async -> Bool {
+        await resolveLiveControlSocketPath(for: sessionID) != nil
+    }
+
+    func addPortForwardRule(_ rule: PortForwardRule) {
+        portForwardRules.append(rule)
+        persistPortForwards()
+    }
+
+    func deletePortForwardRule(id: UUID) async {
+        let ruleToCancel = portForwardRules.first(where: { $0.id == id })
+        let wasActive = activeForwardIDs.contains(id)
+        activeForwardIDs.remove(id)
+        portForwardRules.removeAll { $0.id == id }
+        persistPortForwards()
+
+        if wasActive, let ruleToCancel,
+           let sock = await resolveLiveControlSocketPath(for: ruleToCancel.sessionID) {
+            await Task.detached(priority: .userInitiated) {
+                try? PortForwardController.cancelForward(socketPath: sock, rule: ruleToCancel)
+            }.value
+        }
+    }
+
+    func togglePortForward(_ rule: PortForwardRule) async throws {
+        guard let sock = await resolveLiveControlSocketPath(for: rule.sessionID) else {
+            activeForwardIDs.remove(rule.id)
+            throw PortForwardError.missingControlSocket
+        }
+        let currentlyActive = activeForwardIDs.contains(rule.id)
+        try await Task.detached(priority: .userInitiated) {
+            if currentlyActive {
+                try PortForwardController.cancelForward(socketPath: sock, rule: rule)
+            } else {
+                try PortForwardController.startForward(socketPath: sock, rule: rule)
+            }
+        }.value
+        if currentlyActive {
+            activeForwardIDs.remove(rule.id)
+        } else {
+            activeForwardIDs.insert(rule.id)
+        }
+    }
+
+    func addQuickCommand(_ command: QuickCommand) {
+        quickCommands.append(command)
+        persistQuickCommands()
+    }
+
+    func deleteQuickCommand(id: UUID) {
+        quickCommands.removeAll { $0.id == id }
+        persistQuickCommands()
+    }
+
+    func sendQuickCommand(_ command: QuickCommand) {
+        activeEditorTabID = nil
+        activeTab?.focusedPane.sendText(command.payloadToSend)
+    }
+
+    private func loadM5Stores() {
+        portForwardRules = (try? portForwardStore.load()) ?? []
+        quickCommands = (try? quickCommandStore.load()) ?? QuickCommandStore.builtInDefaults
+    }
+
+    private func persistPortForwards() {
+        do {
+            try portForwardStore.save(portForwardRules)
+        } catch {
+            lastErrorMessage = "保存端口转发规则失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func persistQuickCommands() {
+        do {
+            try quickCommandStore.save(quickCommands)
+        } catch {
+            lastErrorMessage = "保存快捷命令失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - 主密码与锁屏控制
+
+    var canUnlockWithTouchID: Bool {
+        isVaultInitialized
+            && isScreenLocked
+            && themeManager.settings.touchIDUnlockEnabled
+            && BiometricUnlockService.isAvailable()
+            && (sealedSessionSecret?.isValid == true)
+    }
+
+    func setupMasterPassword(_ password: String) throws {
+        clearTouchIDSecret()
+        try credentialVault.setupMasterPassword(password)
+        handleUnlockSuccess()
+    }
+
+    func unlockVault(masterPassword: String) throws {
+        try credentialVault.unlock(masterPassword: masterPassword)
+        clearTouchIDSecret()
+        handleUnlockSuccess()
+    }
+
+    func unlockWithTouchID() async throws {
+        guard let sealed = sealedSessionSecret, sealed.isValid else {
+            throw VaultError.locked
+        }
+        let authenticated = try await BiometricUnlockService.authenticate(reason: "使用 Touch ID 解锁 HarmonyTerm 凭据保险库")
+        guard authenticated else {
+            throw VaultError.locked
+        }
+        try credentialVault.unlock(using: sealed)
+        clearTouchIDSecret()
+        handleUnlockSuccess()
+    }
+
+    func changeMasterPassword(current: String, new: String) throws {
+        clearTouchIDSecret()
+        try credentialVault.changeMasterPassword(current: current, new: new)
+        lastUserActivityAt = Date()
+    }
+
+    func clearTouchIDSecret() {
+        sealedSessionSecret?.clear()
+        sealedSessionSecret = nil
+    }
+
+    func lockApp() {
+        pendingSavesByToken.removeAll()
+        if themeManager.settings.touchIDUnlockEnabled && BiometricUnlockService.isAvailable() {
+            sealedSessionSecret = credentialVault.exportSealedSessionSecret()
+        } else {
+            clearTouchIDSecret()
+        }
+        credentialVault.lock()
+        isVaultUnlocked = false
+        isVaultInitialized = credentialVault.vaultExists
+        if isVaultInitialized {
+            isScreenLocked = true
+        }
+    }
+
+    func resetVault() {
+        clearTouchIDSecret()
+        pendingSavesByToken.removeAll()
+        pendingSessionAfterUnlock = nil
+        do {
+            try credentialVault.resetVault()
+        } catch {
+            lastErrorMessage = "重置保险库失败：\(error.localizedDescription)"
+        }
+        isVaultInitialized = false
+        isVaultUnlocked = false
+        isScreenLocked = false
+        unlockSheetMode = nil
+    }
+
+    func cancelPendingUnlock() {
+        pendingSessionAfterUnlock = nil
+        unlockSheetMode = nil
+        requestFocusActiveTerminal()
+    }
+
+    func presentUnlockOrSetup() {
+        unlockSheetMode = credentialVault.vaultExists ? .unlock : .setup
+    }
+
+    private func handleUnlockSuccess() {
+        isVaultInitialized = true
+        isVaultUnlocked = true
+        isScreenLocked = false
+        unlockSheetMode = nil
+        lastUserActivityAt = Date()
+
+        for tab in tabs {
+            tab.resumeDeferredReconnectIfNeeded(
+                defaultKeepAlive: themeManager.settings.defaultKeepAlive,
+                autoReconnectEnabled: themeManager.settings.autoReconnect
+            )
+        }
+
+        if let pending = pendingSessionAfterUnlock {
+            pendingSessionAfterUnlock = nil
+            launchTab(for: pending)
+        } else {
+            requestFocusActiveTerminal()
+        }
+    }
+
+    // MARK: - askpass 认证桥交互
+
+    func answerActivePrompt(_ answer: AskpassInteractiveAnswer, promptID: UUID) {
+        guard let index = pendingPrompts.firstIndex(where: { $0.id == promptID }) else { return }
+        let current = pendingPrompts.remove(at: index)
+
+        if !answer.approved {
+            let cancelledToken = current.prompt.token
+            let cancelledSessionID = current.prompt.sessionID
+
+            revokeAskpassTicket(cancelledToken)
+
+            var siblingPrompts: [PendingPromptItem] = []
+            pendingPrompts.removeAll { item in
+                if item.prompt.token == cancelledToken || item.prompt.sessionID == cancelledSessionID {
+                    siblingPrompts.append(item)
+                    return true
+                }
+                return false
+            }
+            for sibling in siblingPrompts {
+                revokeAskpassTicket(sibling.prompt.token)
+            }
+
+            current.completion(answer)
+            for sibling in siblingPrompts {
+                sibling.completion(AskpassInteractiveAnswer(approved: false))
+            }
+
+            cancelPendingAuthentication(token: cancelledToken, sessionID: cancelledSessionID)
+            requestFocusActiveTerminal()
+        } else {
+            current.completion(answer)
+        }
+    }
+
+    private func cancelPendingAuthentication(
+        token: String,
+        sessionID: UUID,
+        reason: String = "已取消身份验证"
+    ) {
+        for tab in tabs {
+            if tab.askpassTicketToken == token
+                || (tab.session.id == sessionID && tab.connectionState == .connecting) {
+                tab.handleUserCancelledAuthentication(reason: reason)
+            }
+            if let child = tab.splitPane,
+               child.askpassTicketToken == token
+                || (child.session.id == sessionID && child.connectionState == .connecting) {
+                child.handleUserCancelledAuthentication(reason: reason)
+            }
+        }
+    }
+
+    private func configureAskpassServer() {
+        askpassServer.onInteractivePrompt = { [weak self] prompt, completion in
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    completion(AskpassInteractiveAnswer(approved: false))
+                    return
+                }
+                self.pendingPrompts.append(
+                    PendingPromptItem(id: prompt.id, prompt: prompt, completion: completion)
+                )
+            }
+        }
+
+        askpassServer.onPromptObserved = { [weak self] token, _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let nextGen = (self.promptGenerationByToken[token] ?? 0) + 1
+                self.promptGenerationByToken[token] = nextGen
+                // 如果再次触发交互，说明上一次待保存凭据未通过认证，丢弃它
+                self.pendingSavesByToken.removeValue(forKey: token)
+            }
+        }
+
+        askpassServer.onSaveCandidate = { [weak self] token, sessionID, kind, secret in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let gen = self.promptGenerationByToken[token] ?? 0
+                self.pendingSavesByToken[token] = PendingCredentialSave(
+                    generation: gen,
+                    token: token,
+                    sessionID: sessionID,
+                    kind: kind,
+                    secret: secret
+                )
+                self.schedulePendingCredentialCommit(token: token, expectedGeneration: gen)
+            }
+        }
+
+        askpassServer.onPromptTimedOut = { [weak self] timedOutPromptID in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let index = self.pendingPrompts.firstIndex(where: { $0.id == timedOutPromptID }) else {
+                    return
+                }
+                let expired = self.pendingPrompts.remove(at: index)
+                self.revokeAskpassTicket(expired.prompt.token, clearPendingSaves: true)
+                self.cancelPendingAuthentication(
+                    token: expired.prompt.token,
+                    sessionID: expired.prompt.sessionID,
+                    reason: "身份验证已超时"
+                )
+                self.requestFocusActiveTerminal()
+            }
+        }
+
+        do {
+            try askpassServer.start()
+        } catch {
+            lastErrorMessage = "启动认证桥服务失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func persistPendingCredential(_ candidate: PendingCredentialSave) {
+        var existing = (try? credentialVault.credentials(for: candidate.sessionID)) ?? SessionCredentials()
+        switch candidate.kind {
+        case .password:
+            existing.password = candidate.secret
+        case .keyPassphrase:
+            existing.keyPassphrase = candidate.secret
+        default:
+            pendingSavesByToken.removeValue(forKey: candidate.token)
+            promptGenerationByToken.removeValue(forKey: candidate.token)
+            return
+        }
+        do {
+            try credentialVault.setCredentials(existing, for: candidate.sessionID)
+        } catch {
+            lastErrorMessage = "保存会话凭据失败：\(error.localizedDescription)"
+        }
+        pendingSavesByToken.removeValue(forKey: candidate.token)
+        promptGenerationByToken.removeValue(forKey: candidate.token)
+    }
+
+    private func commitPendingSFTPCredentialIfNeeded(token: String) {
+        guard let candidate = pendingSavesByToken[token],
+              (promptGenerationByToken[token] ?? 0) == candidate.generation,
+              credentialVault.isUnlocked,
+              let fm = fileManagersBySessionID[candidate.sessionID],
+              fm.isConnected,
+              fm.lastConnectedAskpassToken == token else {
+            return
+        }
+        persistPendingCredential(candidate)
+    }
+
+    private func schedulePendingCredentialCommit(token: String, expectedGeneration: Int) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let immediateCandidate = self.pendingSavesByToken[token],
+               immediateCandidate.generation == expectedGeneration,
+               (self.promptGenerationByToken[token] ?? 0) == expectedGeneration,
+               self.credentialVault.isUnlocked,
+               let immediateFM = self.fileManagersBySessionID[immediateCandidate.sessionID],
+               immediateFM.isConnected,
+               immediateFM.lastConnectedAskpassToken == token {
+                self.persistPendingCredential(immediateCandidate)
+                return
+            }
+
+            try? await Task.sleep(for: .seconds(2))
+            for attempt in 0 ..< 20 {
+                guard let candidate = self.pendingSavesByToken[token],
+                      candidate.generation == expectedGeneration,
+                      (self.promptGenerationByToken[token] ?? 0) == expectedGeneration,
+                      self.credentialVault.isUnlocked else {
+                    return
+                }
+
+                let matchingPanes = self.tabs.flatMap { tab -> [TerminalTabModel] in
+                    var items = [tab]
+                    if let child = tab.splitPane {
+                        items.append(child)
+                    }
+                    return items
+                }.filter { $0.askpassTicketToken == token }
+
+                let fm = self.fileManagersBySessionID[candidate.sessionID]
+                let terminalConnected = matchingPanes.contains { $0.connectionState == .connected }
+                let sftpConnected = (fm?.isConnected == true && fm?.lastConnectedAskpassToken == token)
+
+                if terminalConnected || sftpConnected {
+                    self.persistPendingCredential(candidate)
+                    return
+                }
+
+                let terminalConnecting = matchingPanes.contains { $0.connectionState == .connecting }
+                let sftpConnecting = (fm?.isCurrentlyConnecting == true)
+                guard (terminalConnecting || sftpConnecting), attempt < 19 else {
+                    self.pendingSavesByToken.removeValue(forKey: token)
+                    self.promptGenerationByToken.removeValue(forKey: token)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    private func makeAskpassConfig(for session: Session) -> AskpassLaunchConfig? {
+        guard let helperPath = Bundle.main.url(forAuxiliaryExecutable: "harmony-askpass")?.path,
+              FileManager.default.isExecutableFile(atPath: helperPath) else {
+            return nil
+        }
+        let socketPath: String
+        if let existing = askpassServer.socketPath {
+            socketPath = existing
+        } else if let started = try? askpassServer.start() {
+            socketPath = started
+        } else {
+            return nil
+        }
+        let token = askpassServer.issueTicket(for: session)
+        return AskpassLaunchConfig(
+            executablePath: helperPath,
+            socketPath: socketPath,
+            token: token,
+            askHostKeyConfirmation: session.hostKeyPolicy == .acceptNew
+        )
+    }
+
+    private func revokeAskpassTicket(_ token: String, clearPendingSaves: Bool = true) {
+        askpassServer.revokeTicket(token: token)
+        if clearPendingSaves {
+            pendingSavesByToken.removeValue(forKey: token)
+            promptGenerationByToken.removeValue(forKey: token)
+        }
+    }
+
+    // MARK: - 生命周期与监控
+
+    private func startMonitoring() {
+        themeManager.onAppearanceOrThemeChanged = { [weak self] in
+            guard let self else { return }
+            self.lastUserActivityAt = Date()
+            for tab in self.tabs {
+                self.themeManager.applyToTerminalView(tab.terminalView)
+                if let child = tab.splitPane {
+                    self.themeManager.applyToTerminalView(child.terminalView)
+                }
+                tab.updatePolicies(
+                    defaultKeepAlive: self.themeManager.settings.defaultKeepAlive,
+                    autoReconnectEnabled: self.themeManager.settings.autoReconnect
+                )
+            }
+        }
+
+        networkMonitor.onRestored = { [weak self] in
+            self?.handleNetworkOrSystemRestored()
+        }
+        networkMonitor.start()
+
+        antiIdleTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let now = Date()
+                for tab in self.tabs {
+                    tab.sendAntiIdleIfNeeded(now: now)
+                }
+            }
+        }
+
+        idleLockTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.credentialVault.isUnlocked,
+                      !self.isScreenLocked else {
+                    return
+                }
+                let lockOption = self.themeManager.settings.autoLockOption
+                guard lockOption != .never else { return }
+                let timeout = TimeInterval(lockOption.rawValue * 60)
+                if Date().timeIntervalSince(self.lastUserActivityAt) >= timeout {
+                    self.lockApp()
+                }
+            }
+        }
+
+        activityMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]
+        ) { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let now = Date()
+                if now.timeIntervalSince(self.lastUserActivityAt) >= 1.0 {
+                    self.lastUserActivityAt = now
+                }
+                if event.type == .keyDown,
+                   let pane = self.activeTab?.focusedPane,
+                   pane.terminalView.window?.firstResponder === pane.terminalView {
+                    pane.recordInputActivity(now: now)
+                }
+            }
+            return event
+        }
+
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.themeManager.settings.autoLockOption != .never else { return }
+                self.lockApp()
+            }
+        }
+
+        screenLockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.themeManager.settings.autoLockOption != .never else { return }
+                self.lockApp()
+            }
+        }
+
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.shutdownAllConnections()
+            }
+        }
+    }
+
+    func shutdownAllConnections() {
+        networkMonitor.stop()
+        antiIdleTimer?.invalidate()
+        antiIdleTimer = nil
+        idleLockTimer?.invalidate()
+        idleLockTimer = nil
+        if let activityMonitor {
+            NSEvent.removeMonitor(activityMonitor)
+            self.activityMonitor = nil
+        }
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+            self.sleepObserver = nil
+        }
+        if let screenLockObserver {
+            DistributedNotificationCenter.default().removeObserver(screenLockObserver)
+            self.screenLockObserver = nil
+        }
+        for pending in pendingPrompts {
+            pending.completion(AskpassInteractiveAnswer(approved: false))
+        }
+        pendingPrompts.removeAll()
+        askpassServer.stop()
+        clearTouchIDSecret()
+        credentialVault.lock()
+        activeForwardIDs.removeAll()
+        for fm in fileManagersBySessionID.values {
+            fm.disconnectImmediately()
+        }
+        fileManagersBySessionID.removeAll()
+        for tab in tabs {
+            tab.terminateProcess()
+        }
+        controlMasterRegistry.closeAllMasters()
+        if let activity = appNapActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            appNapActivity = nil
+        }
+    }
+
+    private func handleNetworkOrSystemRestored() {
+        guard themeManager.settings.autoReconnect else { return }
+        for tab in tabs {
+            tab.triggerImmediateReconnectIfDisconnected(
+                defaultKeepAlive: themeManager.settings.defaultKeepAlive,
+                autoReconnectEnabled: true
+            )
+        }
+    }
+
+    private func updateAppNapAssertion() {
+        if tabs.isEmpty {
+            if let activity = appNapActivity {
+                ProcessInfo.processInfo.endActivity(activity)
+                appNapActivity = nil
+            }
+        } else if appNapActivity == nil {
+            appNapActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "HarmonyTerm active terminal sessions"
+            )
+        }
+    }
+}
