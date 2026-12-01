@@ -47,6 +47,7 @@ final class AppState {
     var editorTabs: [EditorTabModel] = []
     var activeEditorTabID: UUID?
     var editorTabPendingClose: EditorTabModel?
+    var terminalTabPendingClose: TerminalTabModel?
     var searchText: String = ""
 
     var editingSession: Session?
@@ -75,7 +76,7 @@ final class AppState {
     var pendingPrompts: [PendingPromptItem] = []
 
     private var sealedSessionSecret: SealedSessionSecret?
-    private var lastUserActivityAt: Date = Date()
+    @ObservationIgnored private var lastUserActivityAt: Date = Date()
     private var promptGenerationByToken: [String: Int] = [:]
     private var pendingSavesByToken: [String: PendingCredentialSave] = [:]
 
@@ -362,6 +363,9 @@ final class AppState {
 
     func closeTab(id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if terminalTabPendingClose?.id == id {
+            terminalTabPendingClose = nil
+        }
         let tab = tabs.remove(at: index)
         tab.terminateProcess()
 
@@ -376,6 +380,11 @@ final class AppState {
         cleanupUnusedFileManagerIfNeeded(for: tab.session.id)
         updateAppNapAssertion()
         requestFocusActiveTerminal()
+    }
+
+    func requestCloseTerminalTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        terminalTabPendingClose = tab
     }
 
     func handleCleanAutoClose(tabID: UUID) {
@@ -407,7 +416,7 @@ final class AppState {
             return
         }
         guard let activeTabID else { return }
-        closeTab(id: activeTabID)
+        requestCloseTerminalTab(id: activeTabID)
     }
 
     func selectTerminalTab(id: UUID) {
@@ -1188,7 +1197,7 @@ final class AppState {
         activityMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]
         ) { [weak self] event in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = Date()
                 if now.timeIntervalSince(self.lastUserActivityAt) >= 1.0 {

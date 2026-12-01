@@ -40,8 +40,10 @@ struct PortForwardingSheetView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .pointingHandCursor()
                 .help("刷新连接状态")
                 Button("完成") { dismiss() }
+                    .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
             }
 
@@ -115,6 +117,7 @@ struct PortForwardingSheetView: View {
                                 .buttonStyle(.borderedProminent)
                                 .tint(active ? p.warning.swiftUIColor : p.accent.swiftUIColor)
                                 .controlSize(.small)
+                                .pointingHandCursor()
                                 .disabled(busyRuleIDs.contains(rule.id) || (!active && !isMasterAlive))
 
                                 Button(role: .destructive) {
@@ -129,6 +132,7 @@ struct PortForwardingSheetView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
+                                .pointingHandCursor()
                                 .disabled(busyRuleIDs.contains(rule.id))
                             }
                             .padding(10)
@@ -154,6 +158,7 @@ struct PortForwardingSheetView: View {
                         }
                     }
                     .frame(width: 210)
+                    .pointingHandCursor()
 
                     TextField("绑定地址", text: $bindAddress)
                         .textFieldStyle(.roundedBorder)
@@ -184,6 +189,7 @@ struct PortForwardingSheetView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent.swiftUIColor)
+                    .pointingHandCursor()
                 }
             }
             .padding(12)

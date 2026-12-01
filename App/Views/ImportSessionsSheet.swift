@@ -36,16 +36,19 @@ struct ImportSessionsSheet: View {
                     scanWindTerm()
                 }
                 .buttonStyle(.bordered)
+                .pointingHandCursor()
 
                 Button("扫描 ~/.ssh/config") {
                     scanSSHConfig()
                 }
                 .buttonStyle(.bordered)
+                .pointingHandCursor()
 
                 Button("选择文件...") {
                     pickFile()
                 }
                 .buttonStyle(.bordered)
+                .pointingHandCursor()
             }
             .padding(16)
 
@@ -67,6 +70,9 @@ struct ImportSessionsSheet: View {
                     .buttonStyle(.plain)
                     .font(themeManager.uiFont(sizeOffset: -1))
                     .foregroundStyle(p.accent.swiftUIColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 5)
 
                     Button("取消全选") {
                         for idx in items.indices {
@@ -76,6 +82,9 @@ struct ImportSessionsSheet: View {
                     .buttonStyle(.plain)
                     .font(themeManager.uiFont(sizeOffset: -1))
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 5)
                 }
             }
             .padding(.horizontal, 16)
@@ -96,6 +105,7 @@ struct ImportSessionsSheet: View {
                         Toggle("", isOn: $item.isSelected)
                             .labelsHidden()
                             .toggleStyle(.checkbox)
+                            .pointingHandCursor()
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
@@ -172,6 +182,7 @@ struct ImportSessionsSheet: View {
                 Button("取消") {
                     dismiss()
                 }
+                .pointingHandCursor()
                 .keyboardShortcut(.cancelAction)
 
                 Button("导入所选") {
@@ -181,6 +192,7 @@ struct ImportSessionsSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .pointingHandCursor()
                 .disabled(selectedCount == 0)
             }
             .padding(16)

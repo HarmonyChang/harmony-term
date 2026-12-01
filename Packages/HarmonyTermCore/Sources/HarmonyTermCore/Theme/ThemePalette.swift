@@ -112,10 +112,18 @@ public struct ThemePalette: Sendable, Equatable {
     }
 }
 
-/// 主题调色板注册表（4 套主题 × 深浅色）。
+/// 主题调色板注册表（8 套主题 × 深浅色）。
 public enum ThemeCatalog {
     public static func palette(for id: ThemeID, isDark: Bool) -> ThemePalette {
         switch (id, isDark) {
+        case (.oneDark, true): return oneDarkDark
+        case (.oneDark, false): return oneDarkLight
+        case (.nord, true): return nordDark
+        case (.nord, false): return nordLight
+        case (.catppuccin, true): return catppuccinDark
+        case (.catppuccin, false): return catppuccinLight
+        case (.warmPaper, true): return warmPaperDark
+        case (.warmPaper, false): return warmPaperLight
         case (.aurora, true): return auroraDark
         case (.aurora, false): return auroraLight
         case (.nebula, true): return nebulaDark
@@ -130,6 +138,246 @@ public enum ThemeCatalog {
     private static func ansi(_ hexes: [String]) -> [RGBAColor] {
         hexes.map { RGBAColor(hex: $0) }
     }
+
+    // MARK: - 经典暗灰 One
+
+    public static let oneDarkDark = ThemePalette(
+        themeID: .oneDark,
+        isDark: true,
+        bg: RGBAColor(hex: "#1D2026"),
+        surface: RGBAColor(hex: "#21252B"),
+        elev: RGBAColor(hex: "#282C34"),
+        border: RGBAColor(hex: "#323842"),
+        field: RGBAColor(hex: "#FFFFFF", alpha: 0.06),
+        glass: RGBAColor(hex: "#23272E", alpha: 0.70),
+        glassBorder: RGBAColor(hex: "#FFFFFF", alpha: 0.08),
+        text: RGBAColor(hex: "#D7DAE0"),
+        text2: RGBAColor(hex: "#9DA5B4"),
+        muted: RGBAColor(hex: "#636D83"),
+        accent: RGBAColor(hex: "#528BFF"),
+        accent2: RGBAColor(hex: "#56B6C2"),
+        accentFg: RGBAColor(hex: "#FFFFFF"),
+        sel: RGBAColor(hex: "#528BFF", alpha: 0.20),
+        success: RGBAColor(hex: "#98C379"),
+        warning: RGBAColor(hex: "#E5C07B"),
+        error: RGBAColor(hex: "#E06C75"),
+        info: RGBAColor(hex: "#61AFEF"),
+        termbg: RGBAColor(hex: "#21252B"),
+        termfg: RGBAColor(hex: "#C8CFD8"),
+        ansi16: ansi([
+            "#282C34", "#E06C75", "#98C379", "#E5C07B", "#61AFEF", "#C678DD", "#56B6C2", "#ABB2BF",
+            "#5C6370", "#EE8A91", "#B1D696", "#F0D197", "#82C2F5", "#D69AE8", "#76CBD6", "#E6EBF2"
+        ])
+    )
+
+    public static let oneDarkLight = ThemePalette(
+        themeID: .oneDark,
+        isDark: false,
+        bg: RGBAColor(hex: "#EAECEF"),
+        surface: RGBAColor(hex: "#F4F5F7"),
+        elev: RGBAColor(hex: "#FFFFFF"),
+        border: RGBAColor(hex: "#D4D8DF"),
+        field: RGBAColor(hex: "#1F2328", alpha: 0.05),
+        glass: RGBAColor(hex: "#F2F4F7", alpha: 0.78),
+        glassBorder: RGBAColor(hex: "#1F2328", alpha: 0.10),
+        text: RGBAColor(hex: "#24292F"),
+        text2: RGBAColor(hex: "#57606A"),
+        muted: RGBAColor(hex: "#8B949E"),
+        accent: RGBAColor(hex: "#2563EB"),
+        accent2: RGBAColor(hex: "#0891B2"),
+        accentFg: RGBAColor(hex: "#FFFFFF"),
+        sel: RGBAColor(hex: "#2563EB", alpha: 0.14),
+        success: RGBAColor(hex: "#2E8B57"),
+        warning: RGBAColor(hex: "#C18401"),
+        error: RGBAColor(hex: "#E45649"),
+        info: RGBAColor(hex: "#4078F2"),
+        termbg: RGBAColor(hex: "#FAFAFA"),
+        termfg: RGBAColor(hex: "#383A42"),
+        ansi16: ansi([
+            "#383A42", "#E45649", "#50A14F", "#C18401", "#4078F2", "#A626A4", "#0184BC", "#696C77",
+            "#8E929E", "#EE6E63", "#3E8E3E", "#986801", "#2664E0", "#8F1F8E", "#016B99", "#A0A1A7"
+        ])
+    )
+
+    // MARK: - 北欧灰蓝 Nord
+
+    public static let nordDark = ThemePalette(
+        themeID: .nord,
+        isDark: true,
+        bg: RGBAColor(hex: "#242933"),
+        surface: RGBAColor(hex: "#292E39"),
+        elev: RGBAColor(hex: "#323846"),
+        border: RGBAColor(hex: "#3E4657"),
+        field: RGBAColor(hex: "#ECEFF4", alpha: 0.06),
+        glass: RGBAColor(hex: "#2E3440", alpha: 0.72),
+        glassBorder: RGBAColor(hex: "#ECEFF4", alpha: 0.08),
+        text: RGBAColor(hex: "#ECEFF4"),
+        text2: RGBAColor(hex: "#B7C0D1"),
+        muted: RGBAColor(hex: "#7B88A1"),
+        accent: RGBAColor(hex: "#88C0D0"),
+        accent2: RGBAColor(hex: "#81A1C1"),
+        accentFg: RGBAColor(hex: "#1B222C"),
+        sel: RGBAColor(hex: "#88C0D0", alpha: 0.18),
+        success: RGBAColor(hex: "#A3BE8C"),
+        warning: RGBAColor(hex: "#EBCB8B"),
+        error: RGBAColor(hex: "#BF616A"),
+        info: RGBAColor(hex: "#81A1C1"),
+        termbg: RGBAColor(hex: "#2E3440"),
+        termfg: RGBAColor(hex: "#D8DEE9"),
+        ansi16: ansi([
+            "#3B4252", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#88C0D0", "#E5E9F0",
+            "#616E88", "#D07A82", "#B6D09F", "#F2D9A2", "#96B5D4", "#C7A3C0", "#9CD2E0", "#ECEFF4"
+        ])
+    )
+
+    public static let nordLight = ThemePalette(
+        themeID: .nord,
+        isDark: false,
+        bg: RGBAColor(hex: "#E5E9F0"),
+        surface: RGBAColor(hex: "#ECEFF4"),
+        elev: RGBAColor(hex: "#F7F9FC"),
+        border: RGBAColor(hex: "#CBD3E0"),
+        field: RGBAColor(hex: "#2E3440", alpha: 0.06),
+        glass: RGBAColor(hex: "#EEF2F7", alpha: 0.78),
+        glassBorder: RGBAColor(hex: "#5E81AC", alpha: 0.16),
+        text: RGBAColor(hex: "#2E3440"),
+        text2: RGBAColor(hex: "#4C566A"),
+        muted: RGBAColor(hex: "#7B88A1"),
+        accent: RGBAColor(hex: "#5E81AC"),
+        accent2: RGBAColor(hex: "#4C7A94"),
+        accentFg: RGBAColor(hex: "#FFFFFF"),
+        sel: RGBAColor(hex: "#5E81AC", alpha: 0.15),
+        success: RGBAColor(hex: "#5B8A56"),
+        warning: RGBAColor(hex: "#B8862B"),
+        error: RGBAColor(hex: "#B54954"),
+        info: RGBAColor(hex: "#5E81AC"),
+        termbg: RGBAColor(hex: "#F8FAFC"),
+        termfg: RGBAColor(hex: "#2E3440"),
+        ansi16: ansi([
+            "#3B4252", "#B54954", "#5B8A56", "#B8862B", "#5E81AC", "#8E638B", "#3F8396", "#677285",
+            "#5D687D", "#CC5B66", "#4A7545", "#9C6F1E", "#4C6E96", "#7A5177", "#2E6E80", "#8B95A8"
+        ])
+    )
+
+    // MARK: - 柔雾蓝紫 Catppuccin
+
+    public static let catppuccinDark = ThemePalette(
+        themeID: .catppuccin,
+        isDark: true,
+        bg: RGBAColor(hex: "#181825"),
+        surface: RGBAColor(hex: "#1E1E2E"),
+        elev: RGBAColor(hex: "#27273A"),
+        border: RGBAColor(hex: "#36374D"),
+        field: RGBAColor(hex: "#CDD6F4", alpha: 0.06),
+        glass: RGBAColor(hex: "#1E1E2E", alpha: 0.72),
+        glassBorder: RGBAColor(hex: "#CDD6F4", alpha: 0.08),
+        text: RGBAColor(hex: "#CDD6F4"),
+        text2: RGBAColor(hex: "#A6ADC8"),
+        muted: RGBAColor(hex: "#6C7086"),
+        accent: RGBAColor(hex: "#89B4FA"),
+        accent2: RGBAColor(hex: "#B4BEFE"),
+        accentFg: RGBAColor(hex: "#11111B"),
+        sel: RGBAColor(hex: "#89B4FA", alpha: 0.18),
+        success: RGBAColor(hex: "#A6E3A1"),
+        warning: RGBAColor(hex: "#F9E2AF"),
+        error: RGBAColor(hex: "#F38BA8"),
+        info: RGBAColor(hex: "#89DCEB"),
+        termbg: RGBAColor(hex: "#1E1E2E"),
+        termfg: RGBAColor(hex: "#CDD6F4"),
+        ansi16: ansi([
+            "#45475A", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#BAC2DE",
+            "#6C7086", "#F7A5BC", "#BCECB8", "#FCEBC4", "#A6C8FC", "#F8D5EE", "#B0ECE2", "#DCE2F7"
+        ])
+    )
+
+    public static let catppuccinLight = ThemePalette(
+        themeID: .catppuccin,
+        isDark: false,
+        bg: RGBAColor(hex: "#E6E9EF"),
+        surface: RGBAColor(hex: "#EFF1F5"),
+        elev: RGBAColor(hex: "#FAFBFD"),
+        border: RGBAColor(hex: "#CCD0DA"),
+        field: RGBAColor(hex: "#4C4F69", alpha: 0.06),
+        glass: RGBAColor(hex: "#EFF1F5", alpha: 0.78),
+        glassBorder: RGBAColor(hex: "#1E66F5", alpha: 0.14),
+        text: RGBAColor(hex: "#4C4F69"),
+        text2: RGBAColor(hex: "#6C6F85"),
+        muted: RGBAColor(hex: "#8C8FA1"),
+        accent: RGBAColor(hex: "#1E66F5"),
+        accent2: RGBAColor(hex: "#7287FD"),
+        accentFg: RGBAColor(hex: "#FFFFFF"),
+        sel: RGBAColor(hex: "#1E66F5", alpha: 0.14),
+        success: RGBAColor(hex: "#40A02B"),
+        warning: RGBAColor(hex: "#DF8E1D"),
+        error: RGBAColor(hex: "#D20F39"),
+        info: RGBAColor(hex: "#04A5E5"),
+        termbg: RGBAColor(hex: "#F7F8FB"),
+        termfg: RGBAColor(hex: "#3A3D54"),
+        ansi16: ansi([
+            "#4C4F69", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#6C6F85",
+            "#6C6F85", "#E64553", "#2F8A1E", "#C47812", "#1652CC", "#D05BB2", "#107A80", "#8C8FA1"
+        ])
+    )
+
+    // MARK: - 护眼暖灰 Gruvbox
+
+    public static let warmPaperDark = ThemePalette(
+        themeID: .warmPaper,
+        isDark: true,
+        bg: RGBAColor(hex: "#242424"),
+        surface: RGBAColor(hex: "#282828"),
+        elev: RGBAColor(hex: "#32302F"),
+        border: RGBAColor(hex: "#443F3B"),
+        field: RGBAColor(hex: "#EBDBB2", alpha: 0.06),
+        glass: RGBAColor(hex: "#2D2B2A", alpha: 0.72),
+        glassBorder: RGBAColor(hex: "#EBDBB2", alpha: 0.08),
+        text: RGBAColor(hex: "#EBDBB2"),
+        text2: RGBAColor(hex: "#BDAE93"),
+        muted: RGBAColor(hex: "#83796E"),
+        accent: RGBAColor(hex: "#83A598"),
+        accent2: RGBAColor(hex: "#B8BB26"),
+        accentFg: RGBAColor(hex: "#1D2021"),
+        sel: RGBAColor(hex: "#83A598", alpha: 0.20),
+        success: RGBAColor(hex: "#B8BB26"),
+        warning: RGBAColor(hex: "#FABD2F"),
+        error: RGBAColor(hex: "#FB4934"),
+        info: RGBAColor(hex: "#83A598"),
+        termbg: RGBAColor(hex: "#282828"),
+        termfg: RGBAColor(hex: "#EBDBB2"),
+        ansi16: ansi([
+            "#3C3836", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#A89984",
+            "#7C6F64", "#FB4934", "#B8BB26", "#FABD2F", "#83A598", "#D3869B", "#8EC07C", "#EBDBB2"
+        ])
+    )
+
+    public static let warmPaperLight = ThemePalette(
+        themeID: .warmPaper,
+        isDark: false,
+        bg: RGBAColor(hex: "#ECE6D6"),
+        surface: RGBAColor(hex: "#F4EFE2"),
+        elev: RGBAColor(hex: "#FAF7F0"),
+        border: RGBAColor(hex: "#D5CBB6"),
+        field: RGBAColor(hex: "#3C3836", alpha: 0.06),
+        glass: RGBAColor(hex: "#F4EFE2", alpha: 0.78),
+        glassBorder: RGBAColor(hex: "#504945", alpha: 0.14),
+        text: RGBAColor(hex: "#2E2A27"),
+        text2: RGBAColor(hex: "#5C544B"),
+        muted: RGBAColor(hex: "#8A7F72"),
+        accent: RGBAColor(hex: "#3D7A7D"),
+        accent2: RGBAColor(hex: "#689D6A"),
+        accentFg: RGBAColor(hex: "#FFFFFF"),
+        sel: RGBAColor(hex: "#3D7A7D", alpha: 0.15),
+        success: RGBAColor(hex: "#6C7A17"),
+        warning: RGBAColor(hex: "#B57614"),
+        error: RGBAColor(hex: "#B8251C"),
+        info: RGBAColor(hex: "#3D7A7D"),
+        termbg: RGBAColor(hex: "#F9F6EC"),
+        termfg: RGBAColor(hex: "#3C3836"),
+        ansi16: ansi([
+            "#3C3836", "#B8251C", "#6C7A17", "#B57614", "#3D7A7D", "#8F3F71", "#427B58", "#665C54",
+            "#7C6F64", "#D13429", "#79740E", "#C9851A", "#2F6366", "#A85086", "#356648", "#928374"
+        ])
+    )
 
     // MARK: - 极光青 Aurora
 

@@ -30,9 +30,11 @@ struct SidebarView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(p.muted.swiftUIColor)
+                            .padding(2)
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 999)
                 } else {
                     Button {
                         appState.isPresentingCommandPalette = true
@@ -49,6 +51,7 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 4)
                     .help("打开命令面板 (⌘K)")
                 }
             }
@@ -77,6 +80,9 @@ struct SidebarView: View {
                                 .buttonStyle(.plain)
                                 .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
                                 .foregroundStyle(p.accent.swiftUIColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -112,16 +118,19 @@ struct SidebarView: View {
             }
 
             // 底部操作栏
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 Button {
                     appState.isPresentingNewSessionSheet = true
                 } label: {
                     Label("新建会话", systemImage: "plus")
                         .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
                         .foregroundStyle(p.text.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
+                .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
 
                 Spacer()
 
@@ -135,9 +144,11 @@ struct SidebarView: View {
                     Image(systemName: appState.isVaultUnlocked ? "lock.open" : "lock")
                         .font(.system(size: 13))
                         .foregroundStyle(appState.isVaultUnlocked ? p.success.swiftUIColor : p.muted.swiftUIColor)
+                        .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
+                .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
                 .help(appState.isVaultUnlocked ? "锁定软件 (⌘⇧L)" : (appState.isVaultInitialized ? "解锁软件" : "开启软件全局密码锁"))
 
                 Button {
@@ -146,9 +157,11 @@ struct SidebarView: View {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 13))
                         .foregroundStyle(p.text2.swiftUIColor)
+                        .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
+                .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
                 .help("导入会话 (⌘I)")
 
                 Button {
@@ -157,13 +170,15 @@ struct SidebarView: View {
                     Image(systemName: "gearshape")
                         .font(.system(size: 13))
                         .foregroundStyle(p.text2.swiftUIColor)
+                        .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
+                .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
                 .help("设置 (⌘,)")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
             .overlay(alignment: .top) {
                 Rectangle()
                     .fill(p.glassBorder.swiftUIColor)
@@ -245,6 +260,7 @@ private struct SidebarSessionRow: View {
         .contentShape(Rectangle())
         .help("\(session.name)\n\(session.displayAddress)\n双击连接（右键可编辑或管理）")
         .onHover { isHovered = $0 }
+        .pointingHandCursor()
         .onTapGesture(count: 2) {
             onSelect()
             onConnect()

@@ -5,11 +5,11 @@ import SwiftUI
 @MainActor
 enum AppVersionInfo {
     static var shortVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
     }
 
     static var buildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
     }
 
     static var displayVersion: String {
@@ -69,6 +69,7 @@ struct AboutUpdateView: View {
                     Button("关闭") {
                         dismiss()
                     }
+                    .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
                 }
             }
@@ -98,6 +99,7 @@ struct AboutUpdateView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .pointingHandCursor()
                     }
                 }
 
@@ -117,6 +119,7 @@ struct AboutUpdateView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent.swiftUIColor)
+                    .pointingHandCursor()
                     .disabled(isChecking)
 
                     if let checkResult {
@@ -160,6 +163,7 @@ struct AboutUpdateView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .pointingHandCursor()
             }
 
         case .unconfigured:

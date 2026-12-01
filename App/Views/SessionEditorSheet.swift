@@ -45,6 +45,7 @@ struct SessionEditorSheet: View {
     @State private var hasSavedPassword = false
     @State private var hasSavedPassphrase = false
     @State private var localUnlockMode: UnlockSheetMode?
+    @State private var isShowingProxyJumpHelp = false
     @State private var validationError: String?
 
     var body: some View {
@@ -59,6 +60,7 @@ struct SessionEditorSheet: View {
                 Toggle("收藏", isOn: $isFavorite)
                     .toggleStyle(.checkbox)
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .pointingHandCursor()
             }
             .padding(18)
 
@@ -72,8 +74,9 @@ struct SessionEditorSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .pointingHandCursor()
 
-                    TextField("会话名称", text: $name)
+                    TextField("会话名称", text: $name, prompt: Text("留空则使用主机地址"))
                     Picker("分组", selection: $selectedGroupTag) {
                         Text("未分组").tag("")
                         if !availableGroupNames.isEmpty {
@@ -85,19 +88,21 @@ struct SessionEditorSheet: View {
                         Divider()
                         Text("新建分组...").tag(Self.newGroupSentinel)
                     }
+                    .pointingHandCursor()
                 }
 
                 if protocolType == .ssh {
                     Section("SSH 连接与认证") {
-                        TextField("主机地址（IP 或域名）", text: $host)
-                        TextField("端口", text: $portText)
-                        TextField("用户名", text: $username)
+                        TextField("主机地址", text: $host, prompt: Text("IP 或域名"))
+                        TextField("端口", text: $portText, prompt: Text("22"))
+                        TextField("用户名", text: $username, prompt: Text("如 root"))
 
                         Picker("认证方式", selection: $authMethod) {
                             ForEach(AuthMethod.allCases, id: \.self) { method in
                                 Text(method.displayName).tag(method)
                             }
                         }
+                        .pointingHandCursor()
 
                         authCredentialsBlock(palette: p)
 
@@ -106,17 +111,50 @@ struct SessionEditorSheet: View {
                                 Text(policy.displayName).tag(policy)
                             }
                         }
+                        .pointingHandCursor()
 
-                        TextField("跳板机 ProxyJump（可选，如 user@bastion:22）", text: $proxyJump)
+                        LabeledContent {
+                            TextField("", text: $proxyJump, prompt: Text("可选，如 user@bastion:22"))
+                                .labelsHidden()
+                                .multilineTextAlignment(.trailing)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("跳板机")
+                                Button {
+                                    isShowingProxyJumpHelp.toggle()
+                                } label: {
+                                    Image(systemName: "questionmark.circle")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                        .padding(3)
+                                }
+                                .buttonStyle(.plain)
+                                .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 999)
+                                .help("对应 OpenSSH ProxyJump (-J)，可选，如 user@bastion:22")
+                                .popover(isPresented: $isShowingProxyJumpHelp, arrowEdge: .trailing) {
+                                    Text("对应 OpenSSH ProxyJump (-J)，用于通过中转主机连接目标服务器。\n示例：user@bastion:22 或 host1,host2")
+                                        .font(themeManager.uiFont(sizeOffset: -1))
+                                        .foregroundStyle(p.text.swiftUIColor)
+                                        .padding(12)
+                                        .frame(width: 260)
+                                }
+                            }
+                        }
                     }
                 } else {
                     Section("本地终端") {
-                        TextField("Shell 路径", text: $shellPath)
-                        TextField("启动参数（空格分隔）", text: $shellArgumentsText)
-                        HStack {
-                            TextField("工作目录", text: $workingDirectory)
-                            Button("选择...") {
-                                pickWorkingDirectory()
+                        TextField("Shell 路径", text: $shellPath, prompt: Text("/bin/zsh"))
+                        TextField("启动参数", text: $shellArgumentsText, prompt: Text("空格分隔，如 -l"))
+                        LabeledContent("工作目录") {
+                            HStack(spacing: 8) {
+                                TextField("", text: $workingDirectory, prompt: Text("如 ~"))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                Button("选择...") {
+                                    pickWorkingDirectory()
+                                }
+                                .controlSize(.small)
+                                .pointingHandCursor()
                             }
                         }
                     }
@@ -125,13 +163,19 @@ struct SessionEditorSheet: View {
                 if protocolType == .ssh {
                     Section("保活配置") {
                         Toggle("覆盖全局保活配置", isOn: $overrideKeepAlive)
+                            .pointingHandCursor()
                         if overrideKeepAlive {
                             Stepper("心跳间隔：\(serverAliveInterval) 秒", value: $serverAliveInterval, in: 0 ... 600, step: 10)
+                                .pointingHandCursor()
                             Stepper("最大丢失次数：\(serverAliveCountMax)", value: $serverAliveCountMax, in: 1 ... 20)
+                                .pointingHandCursor()
                             Stepper("ControlPersist：\(controlPersistSeconds) 秒", value: $controlPersistSeconds, in: 0 ... 3600, step: 60)
+                                .pointingHandCursor()
                             Toggle("防闲置主动输入（应对服务器 TMOUT）", isOn: $antiIdleEnabled)
+                                .pointingHandCursor()
                             if antiIdleEnabled {
                                 Stepper("防闲置间隔：\(antiIdleIntervalSeconds) 秒", value: $antiIdleIntervalSeconds, in: 30 ... 1800, step: 30)
+                                    .pointingHandCursor()
                             }
                         }
                     }
@@ -155,6 +199,7 @@ struct SessionEditorSheet: View {
                 Button("取消") {
                     dismiss()
                 }
+                .pointingHandCursor()
                 .keyboardShortcut(.cancelAction)
 
                 Spacer()
@@ -164,6 +209,7 @@ struct SessionEditorSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .pointingHandCursor()
             }
             .padding(16)
         }
@@ -225,10 +271,16 @@ struct SessionEditorSheet: View {
     private func authCredentialsBlock(palette p: ThemePalette) -> some View {
         switch authMethod {
         case .privateKey:
-            HStack {
-                TextField("私钥路径（必填，如 ~/.ssh/id_ed25519）", text: $identityFilePath)
-                Button("选择...") {
-                    pickIdentityFile()
+            LabeledContent("私钥路径") {
+                HStack(spacing: 8) {
+                    TextField("", text: $identityFilePath, prompt: Text("如 ~/.ssh/id_ed25519"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                    Button("选择...") {
+                        pickIdentityFile()
+                    }
+                    .controlSize(.small)
+                    .pointingHandCursor()
                 }
             }
 
@@ -237,7 +289,7 @@ struct SessionEditorSheet: View {
                     NoAutoFillSecureField(
                         placeholder: hasSavedPassphrase && !clearSavedCredentials ? "已保存（留空保持不变）" : "无口令可留空",
                         text: $passphraseInput,
-                        style: .roundedBorder
+                        style: .groupedForm
                     )
                 }
                 if hasSavedPassphrase && !clearSavedCredentials {
@@ -252,6 +304,7 @@ struct SessionEditorSheet: View {
                     Button("解锁软件...") {
                         localUnlockMode = .unlock
                     }
+                    .pointingHandCursor()
                 }
             } else {
                 HStack(spacing: 8) {
@@ -262,6 +315,7 @@ struct SessionEditorSheet: View {
                     Button("开启全局密码锁...") {
                         localUnlockMode = .setup
                     }
+                    .pointingHandCursor()
                 }
             }
 
@@ -271,7 +325,7 @@ struct SessionEditorSheet: View {
                     NoAutoFillSecureField(
                         placeholder: hasSavedPassword && !clearSavedCredentials ? "已保存（留空保持不变）" : "必填",
                         text: $passwordInput,
-                        style: .roundedBorder
+                        style: .groupedForm
                     )
                 }
                 if hasSavedPassword && !clearSavedCredentials {
@@ -287,6 +341,7 @@ struct SessionEditorSheet: View {
                         Button("解锁软件...") {
                             localUnlockMode = .unlock
                         }
+                        .pointingHandCursor()
                     } else {
                         Text("认证方式为密码时必须填写登录密码，请先解锁软件全局密码锁")
                             .font(themeManager.uiFont(sizeOffset: -1))
@@ -296,6 +351,7 @@ struct SessionEditorSheet: View {
                             localUnlockMode = .unlock
                         }
                         .buttonStyle(.borderedProminent)
+                        .pointingHandCursor()
                     }
                 }
             } else {
@@ -308,6 +364,7 @@ struct SessionEditorSheet: View {
                         localUnlockMode = .setup
                     }
                     .buttonStyle(.borderedProminent)
+                    .pointingHandCursor()
                 }
             }
 
@@ -362,6 +419,7 @@ struct SessionEditorSheet: View {
             passphraseInput = ""
             validationError = nil
         }
+        .pointingHandCursor()
     }
 
     private var canReuseLockedPasswordCredential: Bool {

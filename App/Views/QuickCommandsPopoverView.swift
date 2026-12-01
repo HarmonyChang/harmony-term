@@ -35,8 +35,10 @@ struct QuickCommandsPopoverView: View {
                 } label: {
                     Image(systemName: isPresentingAddForm ? "minus.circle" : "plus.circle")
                         .foregroundStyle(p.accent.swiftUIColor)
+                        .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
+                .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
                 .help("新增快捷命令")
             }
 
@@ -70,6 +72,7 @@ struct QuickCommandsPopoverView: View {
                             .toggleStyle(.checkbox)
                             .font(themeManager.uiFont(sizeOffset: -2))
                             .foregroundStyle(p.text2.swiftUIColor)
+                            .pointingHandCursor()
                         Spacer()
                         Button("保存") {
                             saveNewCommand()
@@ -77,6 +80,7 @@ struct QuickCommandsPopoverView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(p.accent.swiftUIColor)
                         .controlSize(.small)
+                        .pointingHandCursor()
                         .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -110,9 +114,12 @@ struct QuickCommandsPopoverView: View {
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 7)
                             .disabled(appState.activeTab == nil)
 
                             Button {
@@ -121,8 +128,10 @@ struct QuickCommandsPopoverView: View {
                                 Image(systemName: "trash")
                                     .font(.system(size: 11))
                                     .foregroundStyle(p.muted.swiftUIColor)
+                                    .padding(4)
                             }
                             .buttonStyle(.plain)
+                            .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
                             .help("删除")
                         }
                         .padding(.horizontal, 8)

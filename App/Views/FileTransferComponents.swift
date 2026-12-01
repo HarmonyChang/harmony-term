@@ -93,6 +93,7 @@ struct TransferQueueDrawerView: View {
                 .labelsHidden()
                 .controlSize(.mini)
                 .frame(width: 90)
+                .pointingHandCursor()
 
                 if model.transferItems.contains(where: { $0.status.isTerminal }) {
                     Button("清空已完成") {
@@ -101,6 +102,9 @@ struct TransferQueueDrawerView: View {
                     .buttonStyle(.borderless)
                     .font(themeManager.uiFont(sizeOffset: -2))
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 5)
                 }
             }
 
@@ -150,6 +154,7 @@ struct TransferQueueDrawerView: View {
                 .toggleStyle(.checkbox)
                 .font(themeManager.uiFont(sizeOffset: -2))
                 .foregroundStyle(p.text2.swiftUIColor)
+                .pointingHandCursor()
 
             HStack(spacing: 6) {
                 ForEach([TransferConflictAction.overwrite, .resume, .keepBoth, .skip], id: \.self) { action in
@@ -161,6 +166,7 @@ struct TransferQueueDrawerView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .tint(action == .overwrite ? p.accent.swiftUIColor : p.text2.swiftUIColor)
+                    .pointingHandCursor()
                 }
             }
         }
@@ -199,8 +205,10 @@ struct TransferQueueDrawerView: View {
                         Image(systemName: "xmark.circle")
                             .font(.system(size: 11))
                             .foregroundStyle(p.muted.swiftUIColor)
+                            .padding(3)
                     }
                     .buttonStyle(.plain)
+                    .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 999)
                     .help("取消传输")
                 } else if case .failed = item.status {
                     retryButton(item: item, palette: p)
@@ -241,8 +249,10 @@ struct TransferQueueDrawerView: View {
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: 11))
                 .foregroundStyle(p.accent.swiftUIColor)
+                .padding(3)
         }
         .buttonStyle(.plain)
+        .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 999)
         .help("重试")
     }
 
@@ -308,10 +318,12 @@ struct RemoteNamePromptSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
                 Button(confirmLabel) { submit() }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent.swiftUIColor)
+                    .pointingHandCursor()
                     .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
             }
@@ -364,6 +376,7 @@ struct RemoteChmodSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
                 Button("应用") {
                     onConfirm(octalMode)
@@ -371,6 +384,7 @@ struct RemoteChmodSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent.swiftUIColor)
+                .pointingHandCursor()
                 .disabled(parsedMode == nil || (parsedMode ?? 0) > 0o7777)
                 .keyboardShortcut(.defaultAction)
             }

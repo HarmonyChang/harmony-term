@@ -193,6 +193,12 @@ struct CommandPaletteView: View {
                                     ForEach(sessionEntries, id: \.element.id) { idx, entry in
                                         rowView(entry: entry, isSelected: idx == selectedIndex, palette: p)
                                             .id(idx)
+                                            .onHover { hovering in
+                                                if hovering {
+                                                    selectedIndex = idx
+                                                }
+                                            }
+                                            .pointingHandCursor()
                                             .onTapGesture {
                                                 selectedIndex = idx
                                                 executeSelected(from: allEntries)
@@ -205,6 +211,12 @@ struct CommandPaletteView: View {
                                     ForEach(actionEntries, id: \.element.id) { idx, entry in
                                         rowView(entry: entry, isSelected: idx == selectedIndex, palette: p)
                                             .id(idx)
+                                            .onHover { hovering in
+                                                if hovering {
+                                                    selectedIndex = idx
+                                                }
+                                            }
+                                            .pointingHandCursor()
                                             .onTapGesture {
                                                 selectedIndex = idx
                                                 executeSelected(from: allEntries)

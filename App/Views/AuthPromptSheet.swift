@@ -70,6 +70,7 @@ struct AuthPromptSheet: View {
                         .toggleStyle(.checkbox)
                         .font(themeManager.uiFont(sizeOffset: -1))
                         .foregroundStyle(p.text2.swiftUIColor)
+                        .pointingHandCursor()
                 }
             } else if prompt.kind == .twoFactor {
                 TextField("输入动态验证码（不保存）", text: $secretInput)
@@ -87,6 +88,7 @@ struct AuthPromptSheet: View {
                     Button(prompt.kind == .confirm ? "拒绝" : "取消") {
                         onSubmit(AskpassInteractiveAnswer(approved: false))
                     }
+                    .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
                 }
 
@@ -95,6 +97,7 @@ struct AuthPromptSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .pointingHandCursor()
                 .disabled((prompt.kind == .password || prompt.kind == .keyPassphrase || prompt.kind == .twoFactor) && secretInput.isEmpty)
             }
         }

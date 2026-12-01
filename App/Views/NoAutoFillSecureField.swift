@@ -52,6 +52,7 @@ struct NoAutoFillSecureField: NSViewRepresentable {
     enum Style {
         case roundedBorder
         case plain
+        case groupedForm
     }
 
     let placeholder: String
@@ -124,19 +125,24 @@ struct NoAutoFillSecureField: NSViewRepresentable {
             field.isBordered = true
             field.bezelStyle = .roundedBezel
             field.drawsBackground = true
+            field.focusRingType = .default
+            field.alignment = .natural
         case .plain:
             field.isBezeled = false
             field.isBordered = false
             field.drawsBackground = false
             field.focusRingType = .none
+            field.alignment = .natural
+        case .groupedForm:
+            field.isBezeled = false
+            field.isBordered = false
+            field.drawsBackground = false
+            field.focusRingType = .none
+            field.alignment = .right
         }
 
-        if let font {
-            field.font = font
-        }
-        if let textColor {
-            field.textColor = textColor
-        }
+        field.font = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        field.textColor = textColor ?? .labelColor
     }
 
     @MainActor

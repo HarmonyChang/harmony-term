@@ -159,6 +159,7 @@ struct DualPaneFileWindowView: View {
             .controlSize(.mini)
             .font(themeManager.uiFont(sizeOffset: -1))
             .foregroundStyle(p.text2.swiftUIColor)
+            .pointingHandCursor()
 
             Button {
                 model.refreshLocal()
@@ -168,6 +169,7 @@ struct DualPaneFileWindowView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .pointingHandCursor()
         }
     }
 
@@ -192,6 +194,7 @@ struct DualPaneFileWindowView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .pointingHandCursor()
                 .help("返回上级本地目录")
 
                 Button {
@@ -203,6 +206,7 @@ struct DualPaneFileWindowView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .pointingHandCursor()
                 .help("前往下载目录")
             }
 
@@ -247,6 +251,7 @@ struct DualPaneFileWindowView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.75), cornerRadius: 6)
                     }
 
                     ForEach(model.filteredLocalEntries) { entry in
@@ -272,8 +277,12 @@ struct DualPaneFileWindowView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(selected ? p.sel.swiftUIColor : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .contentShape(Rectangle())
+                        .interactiveRowHover(
+                            isSelected: selected,
+                            selectedFill: p.sel.swiftUIColor,
+                            hoverFill: p.elev.swiftUIColor.opacity(0.7),
+                            cornerRadius: 6
+                        )
                         .onTapGesture(count: 2) {
                             if entry.isDirectory {
                                 model.navigateLocal(to: entry.url)
@@ -323,6 +332,7 @@ struct DualPaneFileWindowView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(p.accent.swiftUIColor)
+            .pointingHandCursor()
             .disabled(model.selectedLocalURLs.isEmpty || !model.isConnected)
             .help("上传左侧选中项目到当前远端目录")
 
@@ -341,6 +351,7 @@ struct DualPaneFileWindowView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(p.accent2.swiftUIColor)
+            .pointingHandCursor()
             .disabled(model.selectedRemotePaths.isEmpty || !model.isConnected)
             .help("下载右侧选中项目到当前本地目录")
 
@@ -370,6 +381,7 @@ struct DualPaneFileWindowView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .pointingHandCursor()
                 .disabled(model.remoteCurrentPath == "/")
 
                 Button {
@@ -379,6 +391,7 @@ struct DualPaneFileWindowView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .pointingHandCursor()
                 .help("新建远端目录")
             }
 
@@ -395,6 +408,7 @@ struct DualPaneFileWindowView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .pointingHandCursor()
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -453,6 +467,7 @@ struct DualPaneFileWindowView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.75), cornerRadius: 6)
                     }
 
                     ForEach(model.filteredRemoteEntries) { entry in
@@ -478,8 +493,12 @@ struct DualPaneFileWindowView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(selected ? p.sel.swiftUIColor : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .contentShape(Rectangle())
+                        .interactiveRowHover(
+                            isSelected: selected,
+                            selectedFill: p.sel.swiftUIColor,
+                            hoverFill: p.elev.swiftUIColor.opacity(0.7),
+                            cornerRadius: 6
+                        )
                         .onTapGesture(count: 2) {
                             if entry.isDirectory {
                                 Task { await model.navigateRemote(to: entry.path) }
@@ -590,6 +609,7 @@ struct DualPaneFileWindowView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .pointingHandCursor()
             .help("排序方式")
         }
     }

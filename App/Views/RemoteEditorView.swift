@@ -86,6 +86,7 @@ struct RemoteEditorView: View {
             .labelsHidden()
             .controlSize(.small)
             .frame(width: 108)
+            .pointingHandCursor()
 
             Picker("换行", selection: $tab.lineEnding) {
                 ForEach(TextLineEnding.allCases) { ending in
@@ -95,11 +96,13 @@ struct RemoteEditorView: View {
             .labelsHidden()
             .controlSize(.small)
             .frame(width: 102)
+            .pointingHandCursor()
 
             Toggle(".bak 备份", isOn: $tab.createBackupOnSave)
                 .toggleStyle(.checkbox)
                 .font(themeManager.uiFont(sizeOffset: -2))
                 .foregroundStyle(p.text2.swiftUIColor)
+                .pointingHandCursor()
                 .help("保存覆盖前在同目录写入 .bak 备份")
 
             Button {
@@ -110,6 +113,7 @@ struct RemoteEditorView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .pointingHandCursor()
             .help("查找与替换 (⌘F)")
 
             Button {
@@ -120,6 +124,7 @@ struct RemoteEditorView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .pointingHandCursor()
             .disabled(tab.isLoading || tab.isSaving)
             .help("重新从服务器加载")
 
@@ -141,6 +146,7 @@ struct RemoteEditorView: View {
             .buttonStyle(.borderedProminent)
             .tint(p.accent.swiftUIColor)
             .controlSize(.small)
+            .pointingHandCursor()
             .disabled(tab.isLoading || tab.isSaving || !tab.isDirty)
         }
         .padding(.horizontal, 12)
@@ -164,17 +170,20 @@ struct RemoteEditorView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .pointingHandCursor()
             Button("重新加载") {
                 Task { await tab.reloadFromRemote() }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .pointingHandCursor()
             Button("强制覆盖") {
                 Task { await tab.save(forceOverwrite: true) }
             }
             .buttonStyle(.borderedProminent)
             .tint(p.warning.swiftUIColor)
             .controlSize(.small)
+            .pointingHandCursor()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -198,12 +207,14 @@ struct RemoteEditorView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent.swiftUIColor)
                 .controlSize(.small)
+                .pointingHandCursor()
             } else {
                 Button("重试读取") {
                     Task { await tab.load() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .pointingHandCursor()
             }
         }
         .padding(.horizontal, 12)

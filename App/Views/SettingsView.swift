@@ -34,7 +34,7 @@ struct SettingsView: View {
                     Label("关于与更新", systemImage: "info.circle")
                 }
         }
-        .frame(width: 600, height: 460)
+        .frame(width: 620, height: 530)
         .preferredColorScheme(themeManager.preferredColorScheme)
     }
 }
@@ -50,59 +50,14 @@ private struct AppearanceSettingsTab: View {
             Section("主题色系（切换后 Dock 图标同步跟随）") {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                     ForEach(ThemeID.allCases) { themeID in
-                        let preview = ThemeCatalog.palette(for: themeID, isDark: themeManager.isDark)
-                        let selected = themeManager.settings.theme == themeID
-
-                        Button {
+                        ThemePreviewCardButton(
+                            themeID: themeID,
+                            selected: themeManager.settings.theme == themeID,
+                            palette: p,
+                            themeManager: themeManager
+                        ) {
                             themeManager.settings.theme = themeID
-                        } label: {
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(preview.bg.swiftUIColor)
-                                        .frame(width: 36, height: 36)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .stroke(preview.border.swiftUIColor, lineWidth: 1)
-                                        )
-                                    Circle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [preview.accent.swiftUIColor, preview.accent2.swiftUIColor],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                        .frame(width: 14, height: 14)
-                                }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(themeID.displayName)
-                                        .font(themeManager.uiFont(weight: .medium))
-                                        .foregroundStyle(p.text.swiftUIColor)
-                                    Text(themeID.subtitle)
-                                        .font(themeManager.uiFont(sizeOffset: -2))
-                                        .foregroundStyle(p.muted.swiftUIColor)
-                                }
-
-                                Spacer()
-
-                                if selected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(p.accent.swiftUIColor)
-                                }
-                            }
-                            .padding(10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(selected ? p.sel.swiftUIColor : p.surface.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(selected ? p.accent.swiftUIColor : p.border.swiftUIColor, lineWidth: 1)
-                            )
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 4)
@@ -115,6 +70,7 @@ private struct AppearanceSettingsTab: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .pointingHandCursor()
             }
 
             Section("软件字体") {
@@ -123,6 +79,7 @@ private struct AppearanceSettingsTab: View {
                         Text(family).tag(family)
                     }
                 }
+                .pointingHandCursor()
 
                 Stepper(
                     "界面字号：\(Int(themeManager.settings.fonts.uiFontSize)) pt",
@@ -130,6 +87,7 @@ private struct AppearanceSettingsTab: View {
                     in: 11 ... 18,
                     step: 1
                 )
+                .pointingHandCursor()
             }
         }
         .formStyle(.grouped)
@@ -164,6 +122,7 @@ private struct TerminalSettingsTab: View {
                         Text(family).tag(family)
                     }
                 }
+                .pointingHandCursor()
 
                 Stepper(
                     "字体大小：\(Int(themeManager.settings.fonts.terminalFontSize)) pt",
@@ -171,17 +130,20 @@ private struct TerminalSettingsTab: View {
                     in: 10 ... 24,
                     step: 1
                 )
+                .pointingHandCursor()
 
                 HStack {
                     Text("行高倍数：\(String(format: "%.2f", themeManager.settings.fonts.terminalLineHeight))")
                     Spacer()
                     Slider(value: $themeManager.settings.fonts.terminalLineHeight, in: 1.0 ... 1.8, step: 0.05)
                         .frame(width: 200)
+                        .pointingHandCursor()
                 }
             }
 
             Section("远程编辑器") {
                 Toggle("保存覆盖前自动创建 .bak 备份", isOn: $themeManager.settings.editorCreateBackupOnSave)
+                    .pointingHandCursor()
             }
         }
         .formStyle(.grouped)
@@ -209,12 +171,14 @@ private struct ConnectionSettingsTab: View {
                     in: 0 ... 600,
                     step: 10
                 )
+                .pointingHandCursor()
 
                 Stepper(
                     "ServerAliveCountMax：\(themeManager.settings.defaultKeepAlive.serverAliveCountMax) 次",
                     value: $themeManager.settings.defaultKeepAlive.serverAliveCountMax,
                     in: 1 ... 20
                 )
+                .pointingHandCursor()
 
                 Stepper(
                     "ControlPersist：\(themeManager.settings.defaultKeepAlive.controlPersistSeconds) 秒",
@@ -222,12 +186,15 @@ private struct ConnectionSettingsTab: View {
                     in: 0 ... 3600,
                     step: 60
                 )
+                .pointingHandCursor()
             }
 
             Section("断线重连与防闲置") {
                 Toggle("SSH 异常断线后自动重连（最多 5 次）", isOn: $themeManager.settings.autoReconnect)
+                    .pointingHandCursor()
 
                 Toggle("默认开启防闲置主动输入（应对服务器 TMOUT）", isOn: $themeManager.settings.defaultKeepAlive.antiIdleEnabled)
+                    .pointingHandCursor()
 
                 if themeManager.settings.defaultKeepAlive.antiIdleEnabled {
                     Stepper(
@@ -236,6 +203,7 @@ private struct ConnectionSettingsTab: View {
                         in: 30 ... 1800,
                         step: 30
                     )
+                    .pointingHandCursor()
                 }
             }
         }
@@ -267,19 +235,23 @@ private struct SecuritySettingsTab: View {
                             localModalMode = .setup
                         }
                         .buttonStyle(.borderedProminent)
+                        .pointingHandCursor()
                     } else {
                         if appState.isVaultUnlocked {
                             Button("立即锁定软件") {
                                 appState.lockApp()
                             }
+                            .pointingHandCursor()
                             Button("修改主密码...") {
                                 localModalMode = .change
                             }
+                            .pointingHandCursor()
                         } else {
                             Button("解锁软件...") {
                                 localModalMode = .unlock
                             }
                             .buttonStyle(.borderedProminent)
+                            .pointingHandCursor()
                         }
 
                         Spacer()
@@ -287,6 +259,7 @@ private struct SecuritySettingsTab: View {
                         Button("重置凭据保险库...", role: .destructive) {
                             isConfirmingReset = true
                         }
+                        .pointingHandCursor()
                     }
                 }
             }
@@ -298,6 +271,7 @@ private struct SecuritySettingsTab: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .pointingHandCursor()
 
                 Text(
                     themeManager.settings.autoLockOption == .never
@@ -310,6 +284,7 @@ private struct SecuritySettingsTab: View {
 
             Section("Touch ID") {
                 Toggle("锁屏后允许使用 Touch ID 快速解锁", isOn: $themeManager.settings.touchIDUnlockEnabled)
+                    .pointingHandCursor()
                     .disabled(!BiometricUnlockService.isAvailable())
                     .onChange(of: themeManager.settings.touchIDUnlockEnabled) { _, newValue in
                         if !newValue {
@@ -348,5 +323,93 @@ private struct SecuritySettingsTab: View {
     private func vaultStatusColor(palette p: ThemePalette) -> Color {
         if !appState.isVaultInitialized { return p.muted.swiftUIColor }
         return appState.isVaultUnlocked ? p.success.swiftUIColor : p.warning.swiftUIColor
+    }
+}
+
+private struct ThemePreviewCardButton: View {
+    let themeID: ThemeID
+    let selected: Bool
+    let palette: ThemePalette
+    let themeManager: ThemeManager
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let p = palette
+        let preview = ThemeCatalog.palette(for: themeID, isDark: themeManager.isDark)
+
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(preview.termbg.swiftUIColor)
+                        .frame(width: 44, height: 34)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(preview.border.swiftUIColor, lineWidth: 1)
+                        )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(preview.error.swiftUIColor)
+                                .frame(width: 4, height: 4)
+                            Circle()
+                                .fill(preview.warning.swiftUIColor)
+                                .frame(width: 4, height: 4)
+                            Circle()
+                                .fill(preview.success.swiftUIColor)
+                                .frame(width: 4, height: 4)
+                        }
+                        HStack(spacing: 3) {
+                            Capsule()
+                                .fill(preview.accent.swiftUIColor)
+                                .frame(width: 12, height: 3)
+                            Capsule()
+                                .fill(preview.termfg.swiftUIColor.opacity(0.65))
+                                .frame(width: 16, height: 3)
+                        }
+                        Capsule()
+                            .fill(preview.accent2.swiftUIColor.opacity(0.75))
+                            .frame(width: 22, height: 3)
+                    }
+                    .padding(6)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(themeID.displayName)
+                        .font(themeManager.uiFont(weight: .medium))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text(themeID.subtitle)
+                        .font(themeManager.uiFont(sizeOffset: -2))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+
+                Spacer()
+
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(p.accent.swiftUIColor)
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? p.sel.swiftUIColor : (isHovered ? p.elev.swiftUIColor : p.surface.swiftUIColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(
+                        selected ? p.accent.swiftUIColor : (isHovered ? p.accent.swiftUIColor.opacity(0.55) : p.border.swiftUIColor),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .onHover { isHovered = $0 }
+        .pointingHandCursor()
     }
 }

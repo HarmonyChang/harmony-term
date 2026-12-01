@@ -11,9 +11,9 @@
 ## Key Features
 
 ### 1. Native Terminal & OpenSSH Connection Management
-- **Built on System OpenSSH**: Invokes `/usr/bin/ssh` directly for full compatibility with `~/.ssh/config`, `ProxyJump` (`-J`), SSH Agent, passphrased keys, and 2FA. Connections are multiplexed over `-o ControlMaster=auto` and cleanly shut down via `ssh -S <ctl> -O exit` when quitting the app.
-- **Session & Tab Workflow**: Floating glass sidebar with groups, favorites, live search, and incomplete-host badges; double-click to connect, automatic sequential tab numbering (`Name`, `Name 2`) for multiple instances, auto-close on clean `exit`, and horizontal (`⌘D`) / vertical (`⌘⇧D`) split panes (`⌘⇧W` to close).
-- **KeepAlive, Anti-Idle & Bounded Reconnect**: Configurable `ServerAliveInterval`, `ServerAliveCountMax`, `ControlPersist`, and optional anti-idle payloads (for servers enforcing `TMOUT`). Network restoration or system wake accelerates pending retries, capped strictly at 5 attempts (`2 / 4 / 8 / 16 / 30`s backoff).
+- **Built on System OpenSSH**: Invokes `/usr/bin/ssh` directly (with `-o IPQoS=none` to avoid DSCP EF interactive stutter on Wi-Fi/ISP links) for full compatibility with `~/.ssh/config`, `ProxyJump` (`-J`), SSH Agent, passphrased keys, and 2FA. Connections are multiplexed over `-o ControlMaster=auto` and cleanly shut down via `ssh -S <ctl> -O exit` when quitting the app.
+- **Session & Tab Workflow**: Floating glass sidebar with groups, favorites, live search, incomplete-host badges, and native hover pointer/highlight feedback across interactive controls; double-click to connect, automatic sequential tab numbering (`Name`, `Name 2`) for multiple instances, auto-close on clean `exit`, confirmation prompt on manual tab close (`×` / `⌘W`), and horizontal (`⌘D`) / vertical (`⌘⇧D`) split panes (`⌘⇧W` to close).
+- **KeepAlive, Anti-Idle & Bounded Reconnect**: Configurable `ServerAliveInterval`, `ServerAliveCountMax`, `ControlPersist`, and optional anti-idle payloads (for servers enforcing `TMOUT`). Auto-reconnect displays a live 1-second countdown in both the floating banner and terminal line, accelerates pending retries on network restoration or system wake, and caps strictly at 5 attempts (`2 / 4 / 8 / 16 / 30`s backoff).
 - **Session Logging & Quick Commands**: Per-pane terminal transcript logging with ANSI stripping, `0600` file permissions, and status-bar `REC` badge; quick command popover and SSH port forwarding management (`-O forward` / `-O cancel`).
 
 ### 2. Dual-Mode SFTP v3 File Management
@@ -31,7 +31,7 @@
 - **Global Lock & Touch ID**: Configurable inactivity auto-lock timeout (`5 min`, `10 min`, `20 min`, `30 min`, or `Never`) plus instant lock (`⌘⇧L`) and optional Touch ID quick unlock (via memory-only ephemeral sealed secrets). Locking overlays the UI while keeping running SSH sessions and transfers alive without reconnecting upon unlock.
 
 ### 5. Themes, Custom Fonts, Import & Updates
-- **4 Adaptive Themes × Light/Dark Modes**: Includes **Aurora**, **Nebula**, **Ember**, and **Graphite**, synchronized across SwiftUI views, SwiftTerm ANSI 16-color terminal palettes, the code editor, and the app Dock icon.
+- **8 Adaptive Themes × Light/Dark Modes**: Features **Aurora** (default), **Nebula**, **Ember**, and **Graphite** alongside 4 everyday low-fatigue palettes (**One**, **Nord**, **Catppuccin**, and **Gruvbox**), synchronized across SwiftUI views, SwiftTerm ANSI 16-color terminal palettes, the code editor, and the app Dock icon.
 - **Fonts, Importers & Update Checks**: Independent UI and monospace font family/size/line-height customization; read-only import from WindTerm (`user.sessions`, without attempting to decrypt WindTerm OneKey vaults) and `~/.ssh/config`; built-in version viewer and Release update checks pointed to [HarmonyChang/harmony-term](https://github.com/HarmonyChang/harmony-term).
 
 ---

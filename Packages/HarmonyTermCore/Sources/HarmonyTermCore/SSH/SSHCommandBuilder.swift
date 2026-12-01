@@ -256,6 +256,7 @@ public enum SSHCommandBuilder {
             "-o", "ControlMaster=auto",
             "-S", controlSocket,
             "-o", keepAlive.controlPersistSeconds > 0 ? "ControlPersist=\(keepAlive.controlPersistSeconds)s" : "ControlPersist=no",
+            "-o", "IPQoS=none",
         ]
 
         if keepAlive.serverAliveInterval > 0 {

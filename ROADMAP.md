@@ -36,6 +36,21 @@
 
 ## 最近完成
 
+- 2026-12-01 21:00 完成 `v0.1.1`（Build `2`）版本升级、文档同步与 GitHub Release 产物打包：升级工程 `MARKETING_VERSION` 为 `0.1.1`（Build `2`）及界面兜底版本号，同步 `AGENTS.md`、中英文 `README` 与 `ROADMAP.md`，生成并校验 `HarmonyTerm-0.1.1-arm64.dmg`、`HarmonyTerm-0.1.1-arm64.zip` 与 `SHA256SUMS.txt`。
+
+- 2026-12-01 20:21 完成全应用悬停指针反馈与终端输入/SSH 网络卡顿排查优化：
+  - **全应用悬停指针与高亮反馈**：新增 [App/Views/InteractivePointerModifier.swift](App/Views/InteractivePointerModifier.swift)（封装基于原生 `.pointerStyle(.link)` 的 `pointingHandCursor`、`interactiveHover` 与 `interactiveRowHover`，禁用态自动还原默认箭头，全部沿用主题 token 零硬编码色值），全面覆盖主窗口标签栏与工具栏、侧栏会话行与底部按钮、命令面板、快捷命令、文件面板与双栏文件行、远程编辑器与设置主题卡片及所有弹窗控件。
+  - **SSH 队列标记与主线程延迟优化**：确认高延迟抖动主要源于远端网络链路及 macOS OpenSSH 默认 `IPQoS=ef cs0`（DSCP EF 标记在部分 Wi-Fi/宽带/云链路上易被限速丢包），在 `SSHCommandBuilder.buildCommonSSHArguments` 统一加入 `-o IPQoS=none`；同步移除 `AppState` 全局按键监听的逐键 `Task` 分配与多余 `@Observable` 通知，将 `TerminalTabModel` 输入时间戳、`hasReceivedUserInput` 标记为 `@ObservationIgnored`，对终端标题/目录回调去重，并将 `REC` 会话录制日志清洗落盘移至低优先级后台串行队列。
+
+- 2026-12-01 19:53 完成自动重连每秒动态倒计时与主题排序调整：
+  - 扩展 `ConnectionState.reconnecting` 携带剩余秒数，断开重连等待期间通过每秒心跳同步更新状态栏、悬浮提示横幅（等宽数字 `monospacedDigit`）及终端当前行就地倒计时（`\r\u{1B}[2K`）；在取消或网络恢复加速重连时平滑清除倒计时行；
+  - 将新增 4 套低疲劳主题调至已有 4 套（`极光青 Aurora` 默认 -> `石墨 Graphite`）之后，保持默认仍为极光青。
+
+- 2026-12-01 14:55 完成四项高频使用体验与视觉打磨：
+  - **标签关闭防误触确认**：点击终端标签栏叉号或 `⌘W` 时触发确认弹窗（保留终端内输入 `exit` 正常退出自动无感关闭行为），含分屏窗格一并关闭提示。
+  - **新增 4 套日常护眼低疲劳主题**：扩展 `ThemeID`、`ThemeCatalog` 与 `AppIconRenderer` 至 8 套主题，新增**经典暗灰 One**、**北欧灰蓝 Nord**、**柔雾蓝紫 Catppuccin**、**护眼暖灰 Gruvbox**（全套深/浅双模式 + Dock 图标联动），并优化设置页主题卡片终端缩略图预览。
+  - **统一会话编辑表单与输入框风格**：为 `NoAutoFillSecureField` 新增 `.groupedForm` 无边框右对齐样式以消除私钥口令与登录密码框视觉割裂；精简私钥路径、工作目录与跳板机标签，通过占位提示与问号浮窗说明 ProxyJump 格式。
+
 - 2026-11-27 16:06 完成 `v0.1.0`（Build `1`）打包与首个 GitHub Release 发布准备：生成包含 `.dmg`（拖拽安装镜像）、`.zip`（保留代码签名与扩展属性归档）与 `SHA256SUMS.txt` 的 Release 产物。
 
 - 2026-11-27 15:59 修复退出应用后 OpenSSH `ControlMaster` 后台残留与孤立 socket 问题：
@@ -56,6 +71,14 @@
 - 2026-11-26 23:44 完成 M0–M5 核心功能开发与集成打磨：交付基于 OpenSSH `ControlMaster` 复用的多标签终端与分屏、PBKDF2-SHA256 + AES-GCM 全局凭据保险库与 `harmony-askpass` 认证桥、多请求流水线 SFTP v3 双模式文件管理与断点续传、支持语法高亮与行级 Diff 的远程文本编辑器，以及 ProxyJump、端口转发、会话日志、快捷命令与 4 套主题自适应图标。
 
 ## 最近验证
+
+- 2026-12-01 21:00 完成 `v0.1.1`（Build `2`）全量构建、签名与 Release 产物校验：`swift build --package-path Packages/HarmonyTermCore` 通过（`0.27s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零项目 Swift 编译警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField` 残留；已部署并校验 `.tmp/run/HarmonyTerm.app` 与 `/Applications/HarmonyTerm.app`（`CFBundleShortVersionString=0.1.1`、`CFBundleVersion=2`，`codesign --verify --deep --strict` 均通过）；生成 `HarmonyTerm-0.1.1-arm64.dmg`（`4.4M`）与 `HarmonyTerm-0.1.1-arm64.zip`（`3.8M`）并完成 `hdiutil verify` 与 `shasum -a 256 -c` 校验。
+
+- 2026-12-01 20:29 完成全应用悬停指针样式与输入延迟优化验证及本地覆盖部署：`swift build --package-path Packages/HarmonyTermCore` 通过；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零项目 Swift 编译警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField` 残留；已将最新 Release 产物部署并覆盖至 `.tmp/run/HarmonyTerm.app` 与 `/Applications/HarmonyTerm.app`，两者均通过 `codesign --verify --deep --strict`（`.pointerStyle(.link)` 与 `-o IPQoS=none` 实机交互手感待打开新版应用体验确认）。
+
+- 2026-12-01 19:56 完成重连动态倒计时与主题排序调整全量构建验证：`swift build --package-path Packages/HarmonyTermCore` 通过（`1.53s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零代码警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField` 残留；已部署并校验 `.tmp/run/HarmonyTerm.app` 与 `/Applications/HarmonyTerm.app`（`codesign --verify --deep --strict` 均通过；倒计时动态刷新行为经源码与编译验证，待连接真实服务器重启场景实测）。
+
+- 2026-12-01 15:00 完成四项体验优化全量构建验证：`swift build --package-path Packages/HarmonyTermCore` 通过（`1.56s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零代码警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色且 `App/` 零原生 `SecureField` 残留；Release 产物已部署至 `.tmp/run/HarmonyTerm.app` 并通过 `codesign --verify --deep --strict`。
 
 - 2026-11-27 16:02 退出清理与 socket 确认功能全量验证：`swift build --package-path Packages/HarmonyTermCore` 通过（`1.00s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零代码警告；静态检查 `App/` 硬编码颜色与原生 `SecureField` 均为 0 处；重装 `/Applications/HarmonyTerm.app` 并通过 `codesign --verify --deep --strict`，实测启动后经 `osascript` 正常退出时主进程、ControlMaster `[mux]` 进程与 `~/.harmony-term/cm/ap-*.sock` 全部同步清空（注：带活跃连接弹出 `NSAlert` 确认框路径通过代码审查与编译验证，实测为无活跃远程连接时的静默同步退出链路）。
 

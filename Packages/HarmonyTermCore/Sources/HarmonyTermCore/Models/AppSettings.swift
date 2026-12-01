@@ -6,6 +6,10 @@ public enum ThemeID: String, CaseIterable, Codable, Identifiable, Sendable {
     case nebula
     case ember
     case graphite
+    case oneDark
+    case nord
+    case catppuccin
+    case warmPaper
 
     public var id: String { rawValue }
 
@@ -15,6 +19,10 @@ public enum ThemeID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .nebula: return "星夜紫 Nebula"
         case .ember: return "琥珀 Ember"
         case .graphite: return "石墨 Graphite"
+        case .oneDark: return "经典暗灰 One"
+        case .nord: return "北欧灰蓝 Nord"
+        case .catppuccin: return "柔雾蓝紫 Catppuccin"
+        case .warmPaper: return "护眼暖灰 Gruvbox"
         }
     }
 
@@ -24,6 +32,10 @@ public enum ThemeID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .nebula: return "近黑紫底 + 紫罗兰靛蓝"
         case .ember: return "暖石墨底 + 琥珀橙"
         case .graphite: return "纯黑灰底 + 青柠点缀"
+        case .oneDark: return "中灰低眩光 + 柔和蓝青"
+        case .nord: return "雾面灰蓝 + 极地雪白"
+        case .catppuccin: return "柔和低对比 + 温和浅灰"
+        case .warmPaper: return "暖炭灰 + 护眼米白纸"
         }
     }
 }

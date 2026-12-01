@@ -1,12 +1,13 @@
 import AppKit
 import HarmonyTermCore
+import os
 import SwiftTerm
 
 /// 终端连接状态。
 enum ConnectionState: Equatable {
     case connecting
     case connected
-    case reconnecting(attempt: Int, maxAttempts: Int)
+    case reconnecting(attempt: Int, maxAttempts: Int, remainingSeconds: Int)
     case disconnected(exitCode: Int32?, message: String?)
 
     var label: String {
@@ -15,8 +16,10 @@ enum ConnectionState: Equatable {
             return "连接中"
         case .connected:
             return "已连接"
-        case let .reconnecting(attempt, maxAttempts):
-            return "重连中（\(attempt)/\(maxAttempts)）"
+        case let .reconnecting(attempt, maxAttempts, remainingSeconds):
+            return remainingSeconds > 0
+                ? "重连中（\(attempt)/\(maxAttempts) · \(remainingSeconds)s）"
+                : "重连中（\(attempt)/\(maxAttempts)）"
         case let .disconnected(exitCode, _):
             if let exitCode, exitCode != 0 {
                 return "已断开（\(exitCode)）"
@@ -55,7 +58,7 @@ final class TerminalTabModel: Identifiable {
     var currentDirectory: String?
     var controlSocketPath: String?
     var isManuallyClosed = false
-    var lastInputAt: Date = Date()
+    @ObservationIgnored var lastInputAt: Date = Date()
     var isSplitChild: Bool
     var splitPane: TerminalTabModel?
     var splitAxis: TerminalSplitAxis = .horizontal
@@ -77,19 +80,19 @@ final class TerminalTabModel: Identifiable {
     private(set) var askpassTicketToken: String?
     private var defaultKeepAlive: KeepAliveConfig
     private var hasStartedOnce = false
-    private var hasReceivedUserInput = false
+    @ObservationIgnored private var hasReceivedUserInput = false
     private var isRestartingProcess = false
     private var authCancelledByUser = false
     private var authAbortReason: String = "已取消身份验证"
     private var hasDeferredReconnectUntilUnlock = false
+    private var isShowingCountdownLine = false
     private var launchGeneration: Int = 0
     private var reconnectPolicy = TerminalReconnectPolicy()
     private var reconnectTask: Task<Void, Never>?
     private var connectionVerificationTask: Task<Void, Never>?
     private var autoReconnectEnabled: Bool
-    private var logWriter: SessionLogWriter?
-    private var logStagingDir: URL?
-    private var logFlushTimer: Timer?
+    @ObservationIgnored private var logFlusher: SessionLogFlusher?
+    @ObservationIgnored private var logFlushTimer: Timer?
 
     init(
         session: Session,
@@ -132,6 +135,7 @@ final class TerminalTabModel: Identifiable {
 
     isolated deinit {
         logFlushTimer?.invalidate()
+        logFlusher?.stopAndCleanup()
         reconnectTask?.cancel()
         connectionVerificationTask?.cancel()
     }
@@ -210,62 +214,31 @@ final class TerminalTabModel: Identifiable {
             .appendingPathComponent("ht-log-\(id.uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
-        self.logWriter = writer
-        self.logStagingDir = staging
+        let flusher = SessionLogFlusher(staging: staging, writer: writer)
+        self.logFlusher = flusher
         self.activeLogFileURL = writer.fileURL
         self.isLogging = true
 
         terminalView.setHostLogging(directory: staging.path)
-        terminalView.setProcessOutputHandler { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.flushPendingLogChunks()
-            }
+        terminalView.setProcessOutputHandler {
+            flusher.scheduleFlush()
         }
         logFlushTimer?.invalidate()
-        logFlushTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.flushPendingLogChunks()
-            }
+        logFlushTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in
+            flusher.scheduleFlush()
         }
         return writer.fileURL
     }
 
     func stopSessionLog() {
-        guard isLogging || logWriter != nil else { return }
+        guard isLogging || logFlusher != nil else { return }
         terminalView.setHostLogging(directory: nil)
         terminalView.setProcessOutputHandler(nil)
         logFlushTimer?.invalidate()
         logFlushTimer = nil
-        flushPendingLogChunks()
-        logWriter?.stop()
-        logWriter = nil
-        if let logStagingDir {
-            try? FileManager.default.removeItem(at: logStagingDir)
-            self.logStagingDir = nil
-        }
+        logFlusher?.stopAndCleanup()
+        logFlusher = nil
         isLogging = false
-    }
-
-    private func flushPendingLogChunks() {
-        guard let staging = logStagingDir, let writer = logWriter else { return }
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: staging,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-        let sorted = urls.sorted { lhs, rhs in
-            let lNum = Int(lhs.lastPathComponent.replacingOccurrences(of: "log-", with: "")) ?? Int.max
-            let rNum = Int(rhs.lastPathComponent.replacingOccurrences(of: "log-", with: "")) ?? Int.max
-            return lNum < rNum
-        }
-        for url in sorted {
-            if let data = try? Data(contentsOf: url) {
-                writer.append(slice: ArraySlice(data))
-            }
-            try? FileManager.default.removeItem(at: url)
-        }
     }
 
     func applyUpdatedSession(_ updated: Session) {
@@ -310,7 +283,7 @@ final class TerminalTabModel: Identifiable {
     func triggerImmediateReconnectIfDisconnected(defaultKeepAlive: KeepAliveConfig, autoReconnectEnabled: Bool) {
         guard canAutoReconnectNow?() ?? true else { return }
         if session.protocolType == .ssh,
-           case .reconnecting = connectionState,
+           case let .reconnecting(attempt, maxAttempts, _) = connectionState,
            reconnectPolicy.shouldAcceleratePendingReconnect(
                isCurrentlyReconnecting: true,
                isManuallyClosed: isManuallyClosed
@@ -318,6 +291,10 @@ final class TerminalTabModel: Identifiable {
             self.autoReconnectEnabled = autoReconnectEnabled
             reconnectTask?.cancel()
             reconnectTask = nil
+            if isShowingCountdownLine {
+                isShowingCountdownLine = false
+                terminalView.feed(text: "\r\u{1B}[2K\u{1B}[36m[HarmonyTerm]\u{1B}[0m 网络已恢复，正在尝试第 \(attempt)/\(maxAttempts) 次重连...\r\n")
+            }
             launchProcess(defaultKeepAlive: defaultKeepAlive)
         }
         splitPane?.triggerImmediateReconnectIfDisconnected(
@@ -349,6 +326,10 @@ final class TerminalTabModel: Identifiable {
         hasDeferredReconnectUntilUnlock = false
         reconnectPolicy.markCancelledByUser()
         if case .reconnecting = connectionState {
+            if isShowingCountdownLine {
+                isShowingCountdownLine = false
+                terminalView.feed(text: "\r\u{1B}[2K\u{1B}[33m[HarmonyTerm]\u{1B}[0m 已取消自动重连。\r\n")
+            }
             connectionState = .disconnected(exitCode: nil, message: "已取消自动重连")
         }
     }
@@ -434,6 +415,7 @@ final class TerminalTabModel: Identifiable {
         authCancelledByUser = false
         authAbortReason = "已取消身份验证"
         hasDeferredReconnectUntilUnlock = false
+        isShowingCountdownLine = false
         launchGeneration &+= 1
         let currentGeneration = launchGeneration
         connectionVerificationTask?.cancel()
@@ -535,7 +517,7 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
 
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
+        if !trimmed.isEmpty, self.dynamicShellTitle != trimmed {
             self.dynamicShellTitle = trimmed
         }
         if session.protocolType == .ssh,
@@ -546,8 +528,10 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
     }
 
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-        currentDirectory = directory
-        onDirectoryChanged?(session.id, directory)
+        if currentDirectory != directory {
+            currentDirectory = directory
+            onDirectoryChanged?(session.id, directory)
+        }
         if session.protocolType == .ssh,
            terminalView.process.running,
            case .connecting = connectionState {
@@ -588,22 +572,37 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
                 return
             }
 
-            connectionState = .reconnecting(attempt: attempt, maxAttempts: maxAttempts)
-            terminalView.feed(text: "\r\n\u{1B}[33m[HarmonyTerm]\u{1B}[0m 连接中断，将在 \(Int(delay)) 秒后尝试第 \(attempt)/\(maxAttempts) 次重连...\r\n")
+            let totalSeconds = max(1, Int(delay.rounded()))
+            connectionState = .reconnecting(attempt: attempt, maxAttempts: maxAttempts, remainingSeconds: totalSeconds)
+            isShowingCountdownLine = true
+            terminalView.feed(text: "\r\n\u{1B}[33m[HarmonyTerm]\u{1B}[0m 连接中断，将在 \(totalSeconds) 秒后尝试第 \(attempt)/\(maxAttempts) 次重连...")
 
             reconnectTask?.cancel()
             reconnectTask = Task { @MainActor [weak self] in
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-                } catch {
-                    return
+                var remaining = totalSeconds
+                while remaining > 0 {
+                    do {
+                        try await Task.sleep(for: .seconds(1))
+                    } catch {
+                        return
+                    }
+                    guard let self, !Task.isCancelled, !self.isManuallyClosed else { return }
+                    if !(self.canAutoReconnectNow?() ?? true) {
+                        self.hasDeferredReconnectUntilUnlock = true
+                        self.isShowingCountdownLine = false
+                        self.connectionState = .disconnected(exitCode: exitCode, message: "锁屏期间连接已断开，解锁后自动重连")
+                        self.terminalView.feed(text: "\r\u{1B}[2K\u{1B}[33m[HarmonyTerm]\u{1B}[0m 锁屏期间连接已断开，解锁后将自动恢复第 \(attempt)/\(maxAttempts) 次重连。\r\n")
+                        return
+                    }
+                    remaining -= 1
+                    if remaining > 0 {
+                        self.connectionState = .reconnecting(attempt: attempt, maxAttempts: maxAttempts, remainingSeconds: remaining)
+                        self.terminalView.feed(text: "\r\u{1B}[2K\u{1B}[33m[HarmonyTerm]\u{1B}[0m 连接中断，将在 \(remaining) 秒后尝试第 \(attempt)/\(maxAttempts) 次重连...")
+                    }
                 }
                 guard let self, !Task.isCancelled, !self.isManuallyClosed else { return }
-                if !(self.canAutoReconnectNow?() ?? true) {
-                    self.hasDeferredReconnectUntilUnlock = true
-                    self.connectionState = .disconnected(exitCode: exitCode, message: "锁屏期间连接已断开，解锁后自动重连")
-                    return
-                }
+                self.isShowingCountdownLine = false
+                self.terminalView.feed(text: "\r\u{1B}[2K\u{1B}[36m[HarmonyTerm]\u{1B}[0m 正在尝试第 \(attempt)/\(maxAttempts) 次重连...\r\n")
                 self.launchProcess(defaultKeepAlive: self.defaultKeepAlive)
             }
 
@@ -617,5 +616,65 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
 
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {
         connectionState = .disconnected(exitCode: -1, message: error.localizedDescription)
+    }
+}
+
+/// 将终端录制分片清洗与落盘移至低优先级串行队列，避免阻塞主线程输入。
+private final class SessionLogFlusher: @unchecked Sendable {
+    private let staging: URL
+    private let writer: SessionLogWriter
+    private let queue = DispatchQueue(label: "com.harmonyterm.session-log-flush", qos: .utility)
+    private let pendingLock = OSAllocatedUnfairLock(initialState: false)
+    private var isStopped = false
+
+    init(staging: URL, writer: SessionLogWriter) {
+        self.staging = staging
+        self.writer = writer
+    }
+
+    func scheduleFlush() {
+        let shouldEnqueue = pendingLock.withLock { pending -> Bool in
+            if pending { return false }
+            pending = true
+            return true
+        }
+        guard shouldEnqueue else { return }
+
+        queue.async { [self] in
+            pendingLock.withLock { $0 = false }
+            guard !isStopped else { return }
+            drainPendingChunks()
+        }
+    }
+
+    func stopAndCleanup() {
+        queue.async { [self] in
+            guard !isStopped else { return }
+            isStopped = true
+            drainPendingChunks()
+            writer.stop()
+            try? FileManager.default.removeItem(at: staging)
+        }
+    }
+
+    private func drainPendingChunks() {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: staging,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let sorted = urls.sorted { lhs, rhs in
+            let lNum = Int(lhs.lastPathComponent.replacingOccurrences(of: "log-", with: "")) ?? Int.max
+            let rNum = Int(rhs.lastPathComponent.replacingOccurrences(of: "log-", with: "")) ?? Int.max
+            return lNum < rNum
+        }
+        for url in sorted {
+            if let data = try? Data(contentsOf: url) {
+                writer.append(slice: ArraySlice(data))
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

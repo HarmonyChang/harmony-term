@@ -34,6 +34,7 @@ struct EditorDiffSheetView: View {
                 Button("关闭") {
                     dismiss()
                 }
+                .pointingHandCursor()
                 .keyboardShortcut(.cancelAction)
             }
 
@@ -87,6 +88,7 @@ struct EditorDiffSheetView: View {
                     Task { await tab.reloadFromRemote() }
                 }
                 .buttonStyle(.bordered)
+                .pointingHandCursor()
 
                 Button("以当前内容覆盖远端") {
                     dismiss()
@@ -94,6 +96,7 @@ struct EditorDiffSheetView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.warning.swiftUIColor)
+                .pointingHandCursor()
             }
         }
         .padding(16)

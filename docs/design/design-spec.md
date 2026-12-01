@@ -4,7 +4,9 @@
 
 ## 主题
 
-- 内置 4 套主题：**极光青 Aurora（默认）**、星夜紫 Nebula、琥珀 Ember、石墨 Graphite。
+- 内置 8 套主题：
+  - 经典主题系列：**极光青 Aurora（默认）**、星夜紫 Nebula、琥珀 Ember、石墨 Graphite
+  - 日常护眼低疲劳系列：**经典暗灰 One**、**北欧灰蓝 Nord**、**柔雾蓝紫 Catppuccin**、**护眼暖灰 Gruvbox**
 - 每套主题含深色、浅色两种模式，默认深色并跟随系统切换。
 - 切换主题时，界面色板、终端 ANSI 16 色、编辑器语法高亮和 Dock 图标同步切换。
 - 代码中只通过 token 引用颜色，token 名称与下表一致。
@@ -26,6 +28,114 @@
 | `sel` | 选中行、激活项背景 |
 | `success` / `warning` / `error` / `info` | 状态色 |
 | `termbg` / `termfg` | 终端与编辑器背景 / 前景 |
+
+### 经典暗灰 One
+
+中灰低眩光底 + 柔和蓝青高亮（One Dark / One Light 经典护眼配色），适合长时间编码与运维值守。
+
+| Token | 深色 | 浅色 |
+| --- | --- | --- |
+| bg | `#1D2026` | `#EAECEF` |
+| surface | `#21252B` | `#F4F5F7` |
+| elev | `#282C34` | `#FFFFFF` |
+| border | `#323842` | `#D4D8DF` |
+| field | `rgba(255,255,255,.06)` | `rgba(31,35,40,.05)` |
+| glass | `rgba(35,39,46,.70)` | `rgba(242,244,247,.78)` |
+| glassBorder | `rgba(255,255,255,.08)` | `rgba(31,35,40,.10)` |
+| text | `#D7DAE0` | `#24292F` |
+| text2 | `#9DA5B4` | `#57606A` |
+| muted | `#636D83` | `#8B949E` |
+| accent | `#528BFF` | `#2563EB` |
+| accent2 | `#56B6C2` | `#0891B2` |
+| accentFg | `#FFFFFF` | `#FFFFFF` |
+| sel | `rgba(82,139,255,.20)` | `rgba(37,99,235,.14)` |
+| success | `#98C379` | `#2E8B57` |
+| warning | `#E5C07B` | `#C18401` |
+| error | `#E06C75` | `#E45649` |
+| info | `#61AFEF` | `#4078F2` |
+| termbg | `#21252B` | `#FAFAFA` |
+| termfg | `#C8CFD8` | `#383A42` |
+
+### 北欧灰蓝 Nord
+
+雾面灰蓝底 + 冰蓝雪白字色，整体色温冷静柔和、无刺眼高亮。
+
+| Token | 深色 | 浅色 |
+| --- | --- | --- |
+| bg | `#242933` | `#E5E9F0` |
+| surface | `#292E39` | `#ECEFF4` |
+| elev | `#323846` | `#F7F9FC` |
+| border | `#3E4657` | `#CBD3E0` |
+| field | `rgba(236,239,244,.06)` | `rgba(46,52,64,.06)` |
+| glass | `rgba(46,52,64,.72)` | `rgba(238,242,247,.78)` |
+| glassBorder | `rgba(236,239,244,.08)` | `rgba(94,129,172,.16)` |
+| text | `#ECEFF4` | `#2E3440` |
+| text2 | `#B7C0D1` | `#4C566A` |
+| muted | `#7B88A1` | `#7B88A1` |
+| accent | `#88C0D0` | `#5E81AC` |
+| accent2 | `#81A1C1` | `#4C7A94` |
+| accentFg | `#1B222C` | `#FFFFFF` |
+| sel | `rgba(136,192,208,.18)` | `rgba(94,129,172,.15)` |
+| success | `#A3BE8C` | `#5B8A56` |
+| warning | `#EBCB8B` | `#B8862B` |
+| error | `#BF616A` | `#B54954` |
+| info | `#81A1C1` | `#5E81AC` |
+| termbg | `#2E3440` | `#F8FAFC` |
+| termfg | `#D8DEE9` | `#2E3440` |
+
+### 柔雾蓝紫 Catppuccin
+
+Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
+
+| Token | 深色 | 浅色 |
+| --- | --- | --- |
+| bg | `#181825` | `#E6E9EF` |
+| surface | `#1E1E2E` | `#EFF1F5` |
+| elev | `#27273A` | `#FAFBFD` |
+| border | `#36374D` | `#CCD0DA` |
+| field | `rgba(205,214,244,.06)` | `rgba(76,79,105,.06)` |
+| glass | `rgba(30,30,46,.72)` | `rgba(239,241,245,.78)` |
+| glassBorder | `rgba(205,214,244,.08)` | `rgba(30,102,245,.14)` |
+| text | `#CDD6F4` | `#4C4F69` |
+| text2 | `#A6ADC8` | `#6C6F85` |
+| muted | `#6C7086` | `#8C8FA1` |
+| accent | `#89B4FA` | `#1E66F5` |
+| accent2 | `#B4BEFE` | `#7287FD` |
+| accentFg | `#11111B` | `#FFFFFF` |
+| sel | `rgba(137,180,250,.18)` | `rgba(30,102,245,.14)` |
+| success | `#A6E3A1` | `#40A02B` |
+| warning | `#F9E2AF` | `#DF8E1D` |
+| error | `#F38BA8` | `#D20F39` |
+| info | `#89DCEB` | `#04A5E5` |
+| termbg | `#1E1E2E` | `#F7F8FB` |
+| termfg | `#CDD6F4` | `#3A3D54` |
+
+### 护眼暖灰 Gruvbox
+
+去蓝光暖炭灰与护眼米白纸面底色，减轻长时间阅读日志与配置文件的视疲劳。
+
+| Token | 深色 | 浅色 |
+| --- | --- | --- |
+| bg | `#242424` | `#ECE6D6` |
+| surface | `#282828` | `#F4EFE2` |
+| elev | `#32302F` | `#FAF7F0` |
+| border | `#443F3B` | `#D5CBB6` |
+| field | `rgba(235,219,178,.06)` | `rgba(60,56,54,.06)` |
+| glass | `rgba(45,43,42,.72)` | `rgba(244,239,226,.78)` |
+| glassBorder | `rgba(235,219,178,.08)` | `rgba(80,73,69,.14)` |
+| text | `#EBDBB2` | `#2E2A27` |
+| text2 | `#BDAE93` | `#5C544B` |
+| muted | `#83796E` | `#8A7F72` |
+| accent | `#83A598` | `#3D7A7D` |
+| accent2 | `#B8BB26` | `#689D6A` |
+| accentFg | `#1D2021` | `#FFFFFF` |
+| sel | `rgba(131,165,152,.20)` | `rgba(61,122,125,.15)` |
+| success | `#B8BB26` | `#6C7A17` |
+| warning | `#FABD2F` | `#B57614` |
+| error | `#FB4934` | `#B8251C` |
+| info | `#83A598` | `#3D7A7D` |
+| termbg | `#282828` | `#F9F6EC` |
+| termfg | `#EBDBB2` | `#3C3836` |
 
 ### 极光青 Aurora（默认）
 
@@ -149,6 +259,14 @@
 | Ember 浅色 | `#2A2018 #C2410C #4D7C0F #B45309 #1D4ED8 #A21CAF #0F766E #78716C` | `#57534E #EA580C #65A30D #D97706 #2563EB #C026D3 #0D9488 #A8A29E` |
 | Graphite 深色 | `#262626 #F87171 #A3E635 #FBBF24 #60A5FA #C084FC #22D3EE #D4D4D4` | `#525252 #FCA5A5 #BEF264 #FDE68A #93C5FD #D8B4FE #67E8F9 #FAFAFA` |
 | Graphite 浅色 | `#171717 #DC2626 #4D7C0F #A16207 #2563EB #9333EA #0E7490 #737373` | `#404040 #EF4444 #65A30D #CA8A04 #3B82F6 #A855F7 #0891B2 #A3A3A3` |
+| One 深色 | `#282C34 #E06C75 #98C379 #E5C07B #61AFEF #C678DD #56B6C2 #ABB2BF` | `#5C6370 #EE8A91 #B1D696 #F0D197 #82C2F5 #D69AE8 #76CBD6 #E6EBF2` |
+| One 浅色 | `#383A42 #E45649 #50A14F #C18401 #4078F2 #A626A4 #0184BC #696C77` | `#8E929E #EE6E63 #3E8E3E #986801 #2664E0 #8F1F8E #016B99 #A0A1A7` |
+| Nord 深色 | `#3B4252 #BF616A #A3BE8C #EBCB8B #81A1C1 #B48EAD #88C0D0 #E5E9F0` | `#616E88 #D07A82 #B6D09F #F2D9A2 #96B5D4 #C7A3C0 #9CD2E0 #ECEFF4` |
+| Nord 浅色 | `#3B4252 #B54954 #5B8A56 #B8862B #5E81AC #8E638B #3F8396 #677285` | `#5D687D #CC5B66 #4A7545 #9C6F1E #4C6E96 #7A5177 #2E6E80 #8B95A8` |
+| Catppuccin 深色 | `#45475A #F38BA8 #A6E3A1 #F9E2AF #89B4FA #F5C2E7 #94E2D5 #BAC2DE` | `#6C7086 #F7A5BC #BCECB8 #FCEBC4 #A6C8FC #F8D5EE #B0ECE2 #DCE2F7` |
+| Catppuccin 浅色 | `#4C4F69 #D20F39 #40A02B #DF8E1D #1E66F5 #EA76CB #179299 #6C6F85` | `#6C6F85 #E64553 #2F8A1E #C47812 #1652CC #D05BB2 #107A80 #8C8FA1` |
+| Gruvbox 深色 | `#3C3836 #CC241D #98971A #D79921 #458588 #B16286 #689D6A #A89984` | `#7C6F64 #FB4934 #B8BB26 #FABD2F #83A598 #D3869B #8EC07C #EBDBB2` |
+| Gruvbox 浅色 | `#3C3836 #B8251C #6C7A17 #B57614 #3D7A7D #8F3F71 #427B58 #665C54` | `#7C6F64 #D13429 #79740E #C9851A #2F6366 #A85086 #356648 #928374` |
 
 ## 字体
 

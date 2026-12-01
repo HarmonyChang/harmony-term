@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 import HarmonyTermCore
 
-/// F1 扁平科技风矢量图标渲染器（支持 4 套主题，供运行时切换 Dock 图标及生成静态资源）。
+/// F1 扁平科技风矢量图标渲染器（支持 8 套主题，供运行时切换 Dock 图标及生成静态资源）。
 enum AppIconRenderer {
     static func iconImage(for theme: ThemeID, size: CGFloat = 512) -> NSImage {
         let rep = NSBitmapImageRep(
@@ -178,6 +178,42 @@ enum AppIconRenderer {
 
     private static func themeColors(for theme: ThemeID) -> IconColors {
         switch theme {
+        case .oneDark:
+            return IconColors(
+                bgTop: nsColor(hex: 0x282C34),
+                bgBottom: nsColor(hex: 0x1D2026),
+                rim: nsColor(hex: 0x528BFF, alpha: 0.28),
+                accentStart: nsColor(hex: 0x528BFF),
+                accentEnd: nsColor(hex: 0x56B6C2),
+                endDot: nil
+            )
+        case .nord:
+            return IconColors(
+                bgTop: nsColor(hex: 0x2E3440),
+                bgBottom: nsColor(hex: 0x242933),
+                rim: nsColor(hex: 0x88C0D0, alpha: 0.28),
+                accentStart: nsColor(hex: 0x88C0D0),
+                accentEnd: nsColor(hex: 0x81A1C1),
+                endDot: nil
+            )
+        case .catppuccin:
+            return IconColors(
+                bgTop: nsColor(hex: 0x24273A),
+                bgBottom: nsColor(hex: 0x181825),
+                rim: nsColor(hex: 0x89B4FA, alpha: 0.28),
+                accentStart: nsColor(hex: 0x89B4FA),
+                accentEnd: nsColor(hex: 0xB4BEFE),
+                endDot: nil
+            )
+        case .warmPaper:
+            return IconColors(
+                bgTop: nsColor(hex: 0x32302F),
+                bgBottom: nsColor(hex: 0x242424),
+                rim: nsColor(hex: 0x83A598, alpha: 0.28),
+                accentStart: nsColor(hex: 0x83A598),
+                accentEnd: nsColor(hex: 0xB8BB26),
+                endDot: nil
+            )
         case .aurora:
             return IconColors(
                 bgTop: nsColor(hex: 0x131B22),

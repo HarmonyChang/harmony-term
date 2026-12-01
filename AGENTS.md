@@ -11,7 +11,7 @@ HarmonyTerm（开源仓库 `https://github.com/HarmonyChang/harmony-term.git`）
 | `ROADMAP.md` | 项目进度唯一来源：当前阶段、待办、待确认、最近完成与验证 |
 | `docs/decisions.md` | 已确定的决策及理由；推翻或新增决策时先更新此文件 |
 | `docs/development-plan.md` | 架构、模块划分、里程碑任务与验收标准、验证方式、风险 |
-| `docs/design/design-spec.md` | 主题色板（4 套 × 深浅色）、ANSI 16 色、字体、布局、组件、图标规范 |
+| `docs/design/design-spec.md` | 主题色板（8 套 × 深浅色）、ANSI 16 色、字体、布局、组件、图标规范 |
 | `docs/design/design-preview.html` | 交互式设计预览（浏览器打开，地址后缀如 `#aurora-dark`、`#graphite-light`） |
 
 ## 目录与职责

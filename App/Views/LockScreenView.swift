@@ -81,6 +81,7 @@ struct LockScreenOverlayView: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
                 .disabled(password.isEmpty)
 
                 if appState.canUnlockWithTouchID {
@@ -105,6 +106,7 @@ struct LockScreenOverlayView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .pointingHandCursor()
                 }
 
                 Button("忘记主密码？重置保险库...") {
@@ -113,6 +115,9 @@ struct LockScreenOverlayView: View {
                 .buttonStyle(.plain)
                 .font(themeManager.uiFont(sizeOffset: -2))
                 .foregroundStyle(p.muted.swiftUIColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
             }
             .padding(28)
             .frame(width: 360)
@@ -200,6 +205,9 @@ struct MasterPasswordSheetView: View {
                     .buttonStyle(.plain)
                     .font(themeManager.uiFont(sizeOffset: -1))
                     .foregroundStyle(p.muted.swiftUIColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
                 }
 
                 Spacer()
@@ -208,6 +216,7 @@ struct MasterPasswordSheetView: View {
                     appState.cancelPendingUnlock()
                     dismiss()
                 }
+                .pointingHandCursor()
                 .keyboardShortcut(.cancelAction)
 
                 Button(actionButtonTitle) {
@@ -215,6 +224,7 @@ struct MasterPasswordSheetView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .pointingHandCursor()
             }
         }
         .padding(22)

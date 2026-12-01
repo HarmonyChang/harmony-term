@@ -45,6 +45,7 @@ struct FilePanelView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+                    .pointingHandCursor()
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
@@ -136,7 +137,7 @@ struct FilePanelView: View {
 
     @ViewBuilder
     private func headerBar(palette p: ThemePalette) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 3) {
             Circle()
                 .fill(model.isConnected ? p.success.swiftUIColor : p.warning.swiftUIColor)
                 .frame(width: 7, height: 7)
@@ -159,8 +160,10 @@ struct FilePanelView: View {
                 Image(systemName: model.followTerminalDirectory ? "link.circle.fill" : "link.circle")
                     .font(.system(size: 13))
                     .foregroundStyle(model.followTerminalDirectory ? p.accent.swiftUIColor : p.muted.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help("跟随终端当前目录（OSC 7）")
 
             Button {
@@ -171,8 +174,10 @@ struct FilePanelView: View {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 12))
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help("上传文件或文件夹...")
 
             Button {
@@ -181,8 +186,10 @@ struct FilePanelView: View {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 12))
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help("新建远端目录")
 
             Button {
@@ -191,8 +198,10 @@ struct FilePanelView: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 12))
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help("刷新")
 
             Button {
@@ -201,8 +210,10 @@ struct FilePanelView: View {
                 Image(systemName: dockEdge == .trailing ? "rectangle.bottomhalf.inset.filled" : "rectangle.righthalf.inset.filled")
                     .font(.system(size: 12))
                     .foregroundStyle(p.text2.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help(dockEdge == .trailing ? "切换到底部停靠" : "切换到右侧停靠")
 
             Button {
@@ -211,8 +222,10 @@ struct FilePanelView: View {
                 Image(systemName: "macwindow.on.rectangle")
                     .font(.system(size: 12))
                     .foregroundStyle(p.accent.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help("弹出双栏独立窗口")
 
             Button {
@@ -221,8 +234,10 @@ struct FilePanelView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(p.muted.swiftUIColor)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
             .help("关闭文件面板 (⌘⇧F)")
         }
     }
@@ -247,6 +262,7 @@ struct FilePanelView: View {
                         .foregroundStyle(crumb.path == model.remoteCurrentPath ? p.accent.swiftUIColor : p.text2.swiftUIColor)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 5)
                         .background(p.field.swiftUIColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                 }
@@ -268,8 +284,10 @@ struct FilePanelView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(p.muted.swiftUIColor)
+                                .padding(2)
                         }
                         .buttonStyle(.plain)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 999)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -302,6 +320,7 @@ struct FilePanelView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .pointingHandCursor()
                 .help("排序方式")
             }
         }
@@ -333,6 +352,7 @@ struct FilePanelView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.75), cornerRadius: 6)
                 }
 
                 ForEach(model.filteredRemoteEntries) { entry in
@@ -382,11 +402,12 @@ struct FilePanelView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(
-            isSelected ? p.sel.swiftUIColor : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        .interactiveRowHover(
+            isSelected: isSelected,
+            selectedFill: p.sel.swiftUIColor,
+            hoverFill: p.elev.swiftUIColor.opacity(0.7),
+            cornerRadius: 6
         )
-        .contentShape(Rectangle())
         .onTapGesture(count: 2) {
             if entry.isDirectory {
                 Task { await model.navigateRemote(to: entry.path) }

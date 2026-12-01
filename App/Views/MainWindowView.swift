@@ -35,8 +35,10 @@ struct MainWindowView: View {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(p.muted.swiftUIColor)
+                                    .padding(4)
                             }
                             .buttonStyle(.plain)
+                            .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
                             .help("关闭错误提示")
                         }
                         .padding(.horizontal, 12)
@@ -165,6 +167,33 @@ struct MainWindowView: View {
         } message: { _ in
             Text("如果不保存，自上次保存以来的修改将会丢失。")
         }
+        .alert(
+            "确认关闭「\(appState.terminalTabPendingClose?.title ?? "")」？",
+            isPresented: Binding(
+                get: { appState.terminalTabPendingClose != nil },
+                set: { if !$0 { appState.terminalTabPendingClose = nil } }
+            ),
+            presenting: appState.terminalTabPendingClose
+        ) { tab in
+            Button("关闭标签", role: .destructive) {
+                appState.terminalTabPendingClose = nil
+                appState.closeTab(id: tab.id)
+            }
+            Button("取消", role: .cancel) {
+                appState.terminalTabPendingClose = nil
+                appState.requestFocusActiveTerminal()
+            }
+        } message: { tab in
+            Text(terminalCloseConfirmationMessage(for: tab))
+        }
+    }
+
+    private func terminalCloseConfirmationMessage(for tab: TerminalTabModel) -> String {
+        let base = tab.session.protocolType == .ssh ? "将终止该 SSH 标签连接。" : "将终止该本地终端进程。"
+        if tab.splitPane != nil {
+            return "\(base)当前包含分屏窗格，也会一并关闭。"
+        }
+        return base
     }
 
     private var activePromptBinding: Binding<AppState.PendingPromptItem?> {
@@ -191,7 +220,7 @@ struct MainWindowView: View {
                             isActive: tab.id == appState.activeTabID && appState.activeEditorTabID == nil,
                             themeManager: themeManager,
                             onSelect: { appState.selectTerminalTab(id: tab.id) },
-                            onClose: { appState.closeTab(id: tab.id) }
+                            onClose: { appState.requestCloseTerminalTab(id: tab.id) }
                         )
                     }
 
@@ -216,6 +245,7 @@ struct MainWindowView: View {
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                     .help("新建本地终端 (⌘T)")
                 }
             }
@@ -238,6 +268,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .disabled(!activeEditor.isDirty || activeEditor.isSaving)
                         .help("保存到服务器 (⌘S)")
 
@@ -251,6 +282,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("在编辑器中查找 (⌘F)")
                     } else if let activeTab = appState.activeTab {
                         Button {
@@ -263,6 +295,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("重新连接")
 
                         Button {
@@ -275,6 +308,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("清屏")
 
                         Button {
@@ -287,6 +321,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("终端内查找 (⌘F)")
 
                         Menu {
@@ -311,6 +346,7 @@ struct MainWindowView: View {
                         .menuStyle(.borderlessButton)
                         .focusable(false)
                         .fixedSize()
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("终端分屏")
 
                         Button {
@@ -323,6 +359,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("快捷命令")
                         .popover(isPresented: $appState.isPresentingQuickCommands, arrowEdge: .bottom) {
                             QuickCommandsPopoverView(appState: appState, themeManager: themeManager)
@@ -338,6 +375,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help(activeTab.focusedPane.isLogging ? "停止会话日志" : "开始会话日志")
 
                         if activeTab.session.protocolType == .ssh {
@@ -355,6 +393,7 @@ struct MainWindowView: View {
                             }
                             .buttonStyle(.plain)
                             .focusable(false)
+                            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                             .help("端口转发管理")
                         }
                     }
@@ -370,6 +409,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("显示 / 隐藏远端文件面板 (⌘⇧F)")
 
                         Button {
@@ -384,6 +424,7 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
+                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .help("弹出独立双栏文件窗口")
                     }
                 }
@@ -538,16 +579,19 @@ struct MainWindowView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(p.accent.swiftUIColor)
+                        .pointingHandCursor()
 
                         Button("新建 SSH 会话 (⌘N)") {
                             appState.isPresentingNewSessionSheet = true
                         }
                         .buttonStyle(.bordered)
+                        .pointingHandCursor()
 
                         Button("导入 WindTerm / SSH Config") {
                             appState.isPresentingImportSheet = true
                         }
                         .buttonStyle(.bordered)
+                        .pointingHandCursor()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -593,30 +637,38 @@ struct MainWindowView: View {
                             .padding(6)
                     }
                     .buttonStyle(.plain)
+                    .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.9), cornerRadius: 999)
                     .help("关闭分屏 (⌘⇧W)")
                 }
                 .padding(.trailing, 4)
                 .padding(.top, 2)
             }
 
-            if case let .reconnecting(attempt, maxAttempts) = pane.connectionState {
+            if case let .reconnecting(attempt, maxAttempts, remainingSeconds) = pane.connectionState {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .foregroundStyle(p.warning.swiftUIColor)
-                    Text("正在尝试第 \(attempt)/\(maxAttempts) 次自动重连...")
-                        .font(themeManager.uiFont(sizeOffset: -1))
-                        .foregroundStyle(p.text.swiftUIColor)
+                    Text(
+                        remainingSeconds > 0
+                            ? "将在 \(remainingSeconds) 秒后尝试第 \(attempt)/\(maxAttempts) 次自动重连..."
+                            : "正在尝试第 \(attempt)/\(maxAttempts) 次自动重连..."
+                    )
+                    .font(themeManager.uiFont(sizeOffset: -1))
+                    .monospacedDigit()
+                    .foregroundStyle(p.text.swiftUIColor)
                     Spacer()
                     Button("取消") {
                         pane.cancelAutoReconnect()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .pointingHandCursor()
                     Button("立即重连") {
                         appState.reconnectPane(pane)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .pointingHandCursor()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -636,6 +688,7 @@ struct MainWindowView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .pointingHandCursor()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -726,6 +779,7 @@ struct MainWindowView: View {
                         .background(p.error.swiftUIColor.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .pointingHandCursor()
                     .help("在 Finder 中显示日志文件：\(logURL.lastPathComponent)")
                 }
 
@@ -785,10 +839,11 @@ private struct TabCapsuleItem: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(p.muted.swiftUIColor)
-                    .padding(2)
+                    .padding(3)
             }
             .buttonStyle(.plain)
             .focusable(false)
+            .interactiveHover(fill: p.sel.swiftUIColor, cornerRadius: 999)
             .opacity(isActive || isHovered ? 1 : 0.45)
         }
         .padding(.horizontal, 12)
@@ -804,6 +859,7 @@ private struct TabCapsuleItem: View {
         .contentShape(Capsule())
         .help("\(tab.title) · \(tab.session.displayAddress)")
         .onHover { isHovered = $0 }
+        .pointingHandCursor()
         .onTapGesture(perform: onSelect)
     }
 
@@ -849,9 +905,11 @@ private struct EditorTabCapsuleItem: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(p.muted.swiftUIColor)
-                    .padding(2)
+                    .padding(3)
             }
             .buttonStyle(.plain)
+            .focusable(false)
+            .interactiveHover(fill: p.sel.swiftUIColor, cornerRadius: 999)
             .opacity(isActive || isHovered || tab.isDirty ? 1 : 0.45)
         }
         .padding(.horizontal, 12)
@@ -866,6 +924,7 @@ private struct EditorTabCapsuleItem: View {
         )
         .contentShape(Capsule())
         .onHover { isHovered = $0 }
+        .pointingHandCursor()
         .onTapGesture(perform: onSelect)
     }
 }
