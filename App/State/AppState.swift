@@ -29,6 +29,8 @@ final class AppState {
         let secret: String
     }
 
+    private static let collapsedGroupsDefaultsKey = "harmonyterm.sidebar.collapsedGroups.v1"
+
     let sessionStore: SessionStore
     let portForwardStore: PortForwardStore
     let quickCommandStore: QuickCommandStore
@@ -48,7 +50,9 @@ final class AppState {
     var activeEditorTabID: UUID?
     var editorTabPendingClose: EditorTabModel?
     var terminalTabPendingClose: TerminalTabModel?
+    var terminalTabPendingRename: TerminalTabModel?
     var searchText: String = ""
+    var collapsedGroupNames: Set<String> = []
 
     var editingSession: Session?
     var pendingSessionReconnectPrompt: Session?
@@ -73,6 +77,7 @@ final class AppState {
     var isScreenLocked: Bool = false
     var unlockSheetMode: UnlockSheetMode?
     var pendingSessionAfterUnlock: Session?
+    var pendingDuplicateSessionAfterUnlock: Session?
     var pendingPrompts: [PendingPromptItem] = []
 
     private var sealedSessionSecret: SealedSessionSecret?
@@ -106,6 +111,9 @@ final class AppState {
         self.themeManager = themeManager
         self.isVaultInitialized = credentialVault.vaultExists
         self.isVaultUnlocked = credentialVault.isUnlocked
+        if let savedCollapsed = UserDefaults.standard.stringArray(forKey: Self.collapsedGroupsDefaultsKey) {
+            self.collapsedGroupNames = Set(savedCollapsed)
+        }
 
         loadSessions()
         loadM5Stores()
@@ -259,6 +267,54 @@ final class AppState {
         SessionStore.groupedSessions(from: sessions, query: searchText)
     }
 
+    var isSearchingSessions: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func isGroupCollapsed(_ groupName: String) -> Bool {
+        guard !isSearchingSessions else { return false }
+        return collapsedGroupNames.contains(groupName)
+    }
+
+    func toggleGroupCollapsed(_ groupName: String) {
+        if collapsedGroupNames.contains(groupName) {
+            collapsedGroupNames.remove(groupName)
+        } else {
+            collapsedGroupNames.insert(groupName)
+        }
+        persistCollapsedGroups()
+    }
+
+    func expandGroup(_ groupName: String) {
+        guard collapsedGroupNames.remove(groupName) != nil else { return }
+        persistCollapsedGroups()
+    }
+
+    func expandAllGroups() {
+        guard !collapsedGroupNames.isEmpty else { return }
+        collapsedGroupNames.removeAll()
+        persistCollapsedGroups()
+    }
+
+    func collapseAllGroups() {
+        let allNames = Set(groupedSessions.map(\.name))
+        guard collapsedGroupNames != allNames else { return }
+        collapsedGroupNames = allNames
+        persistCollapsedGroups()
+    }
+
+    private func persistCollapsedGroups() {
+        UserDefaults.standard.set(Array(collapsedGroupNames).sorted(), forKey: Self.collapsedGroupsDefaultsKey)
+    }
+
+    private func expandGroupsForSession(_ session: Session) {
+        let trimmed = session.group.trimmingCharacters(in: .whitespacesAndNewlines)
+        expandGroup(trimmed.isEmpty ? "未分组" : trimmed)
+        if session.isFavorite {
+            expandGroup("收藏")
+        }
+    }
+
     func isSessionConnected(_ sessionID: UUID) -> ConnectionState? {
         tabs.first(where: { $0.session.id == sessionID })?.connectionState
     }
@@ -293,6 +349,7 @@ final class AppState {
 
         // 启动时不锁屏；仅在已开启软件全局密码锁且当前锁定时提示解锁。
         if session.protocolType == .ssh, credentialVault.vaultExists, !credentialVault.isUnlocked {
+            pendingDuplicateSessionAfterUnlock = nil
             pendingSessionAfterUnlock = session
             unlockSheetMode = .unlock
             return
@@ -510,6 +567,7 @@ final class AppState {
             sessions[idx] = updated
         } else {
             sessions.append(updated)
+            expandGroupsForSession(updated)
         }
         persistSessions()
 
@@ -638,6 +696,19 @@ final class AppState {
     }
 
     func duplicateSession(_ session: Session) {
+        if session.protocolType == .ssh,
+           session.authMethod != .agent,
+           credentialVault.vaultExists,
+           !credentialVault.isUnlocked {
+            pendingSessionAfterUnlock = nil
+            pendingDuplicateSessionAfterUnlock = session
+            unlockSheetMode = .unlock
+            return
+        }
+        performDuplicateSession(session)
+    }
+
+    private func performDuplicateSession(_ session: Session) {
         var copy = session
         copy.id = UUID()
         copy.name = "\(session.name) 副本"
@@ -647,6 +718,21 @@ final class AppState {
         copy.updatedAt = Date()
         sessions.append(copy)
         persistSessions()
+        expandGroupsForSession(copy)
+
+        if credentialVault.isUnlocked {
+            do {
+                try credentialVault.copyCredentials(from: session.id, to: copy.id)
+            } catch {
+                lastErrorMessage = "会话已复制，但复制已保存凭据失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func renameTerminalTab(id: UUID, customTitle: String?) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        tab.setCustomTitle(customTitle)
+        requestFocusActiveTerminal()
     }
 
     func toggleFavorite(id: UUID) {
@@ -871,6 +957,7 @@ final class AppState {
         clearTouchIDSecret()
         pendingSavesByToken.removeAll()
         pendingSessionAfterUnlock = nil
+        pendingDuplicateSessionAfterUnlock = nil
         do {
             try credentialVault.resetVault()
         } catch {
@@ -884,6 +971,7 @@ final class AppState {
 
     func cancelPendingUnlock() {
         pendingSessionAfterUnlock = nil
+        pendingDuplicateSessionAfterUnlock = nil
         unlockSheetMode = nil
         requestFocusActiveTerminal()
     }
@@ -906,7 +994,11 @@ final class AppState {
             )
         }
 
-        if let pending = pendingSessionAfterUnlock {
+        if let pendingDuplicate = pendingDuplicateSessionAfterUnlock {
+            pendingDuplicateSessionAfterUnlock = nil
+            performDuplicateSession(pendingDuplicate)
+            requestFocusActiveTerminal()
+        } else if let pending = pendingSessionAfterUnlock {
             pendingSessionAfterUnlock = nil
             launchTab(for: pending)
         } else {

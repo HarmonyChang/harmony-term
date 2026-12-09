@@ -50,6 +50,9 @@ final class TerminalTabModel: Identifiable {
     let id = UUID()
     var session: Session
     var title: String
+    private(set) var defaultTitle: String
+    private(set) var customTitle: String?
+    var hasCustomTitle: Bool { customTitle != nil }
     var dynamicShellTitle: String?
     let instanceNumber: Int
     var connectionState: ConnectionState = .connecting
@@ -114,7 +117,10 @@ final class TerminalTabModel: Identifiable {
         let baseName = session.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? session.displayAddress
             : session.name
-        self.title = TabTitleAllocator.formattedTitle(baseName: baseName, instanceNumber: self.instanceNumber)
+        let formattedTitle = TabTitleAllocator.formattedTitle(baseName: baseName, instanceNumber: self.instanceNumber)
+        self.defaultTitle = formattedTitle
+        self.customTitle = nil
+        self.title = formattedTitle
         self.defaultKeepAlive = defaultKeepAlive
         self.autoReconnectEnabled = autoReconnectEnabled
         self.registry = registry
@@ -241,12 +247,24 @@ final class TerminalTabModel: Identifiable {
         isLogging = false
     }
 
+    func setCustomTitle(_ rawTitle: String?) {
+        let trimmed = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            customTitle = nil
+            title = defaultTitle
+        } else {
+            customTitle = trimmed
+            title = trimmed
+        }
+    }
+
     func applyUpdatedSession(_ updated: Session) {
         session = updated
         let baseName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? updated.displayAddress
             : updated.name
-        title = TabTitleAllocator.formattedTitle(baseName: baseName, instanceNumber: instanceNumber)
+        defaultTitle = TabTitleAllocator.formattedTitle(baseName: baseName, instanceNumber: instanceNumber)
+        title = customTitle ?? defaultTitle
         splitPane?.applyUpdatedSession(updated)
     }
 

@@ -89,27 +89,48 @@ struct SidebarView: View {
                         .padding(.vertical, 36)
                     } else {
                         ForEach(appState.groupedSessions) { group in
-                            Text(group.name)
-                                .font(themeManager.uiFont(sizeOffset: -2, weight: .semibold))
-                                .foregroundStyle(p.muted.swiftUIColor)
-                                .padding(.horizontal, 14)
-                                .padding(.top, 10)
-                                .padding(.bottom, 4)
+                            let isCollapsed = appState.isGroupCollapsed(group.name)
 
-                            ForEach(group.sessions) { session in
-                                SidebarSessionRow(
-                                    session: session,
-                                    isSelected: selectedSessionID == session.id,
-                                    isActive: appState.activeTab?.session.id == session.id,
-                                    connectionState: appState.isSessionConnected(session.id),
-                                    themeManager: themeManager,
-                                    onSelect: { selectedSessionID = session.id },
-                                    onConnect: { appState.openSession(session) },
-                                    onEdit: { appState.editingSession = session },
-                                    onToggleFavorite: { appState.toggleFavorite(id: session.id) },
-                                    onDuplicate: { appState.duplicateSession(session) },
-                                    onDelete: { appState.deleteSession(id: session.id) }
-                                )
+                            SidebarGroupHeader(
+                                groupName: group.name,
+                                count: group.sessions.count,
+                                isCollapsed: isCollapsed,
+                                isSearching: appState.isSearchingSessions,
+                                canExpandAll: !appState.collapsedGroupNames.isEmpty,
+                                themeManager: themeManager,
+                                onToggle: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        appState.toggleGroupCollapsed(group.name)
+                                    }
+                                },
+                                onExpandAll: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        appState.expandAllGroups()
+                                    }
+                                },
+                                onCollapseAll: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        appState.collapseAllGroups()
+                                    }
+                                }
+                            )
+
+                            if !isCollapsed {
+                                ForEach(group.sessions) { session in
+                                    SidebarSessionRow(
+                                        session: session,
+                                        isSelected: selectedSessionID == session.id,
+                                        isActive: appState.activeTab?.session.id == session.id,
+                                        connectionState: appState.isSessionConnected(session.id),
+                                        themeManager: themeManager,
+                                        onSelect: { selectedSessionID = session.id },
+                                        onConnect: { appState.openSession(session) },
+                                        onEdit: { appState.editingSession = session },
+                                        onToggleFavorite: { appState.toggleFavorite(id: session.id) },
+                                        onDuplicate: { appState.duplicateSession(session) },
+                                        onDelete: { appState.deleteSession(id: session.id) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -305,6 +326,64 @@ private struct SidebarSessionRow: View {
             return p.warning.swiftUIColor
         case .disconnected:
             return p.error.swiftUIColor
+        }
+    }
+}
+
+private struct SidebarGroupHeader: View {
+    let groupName: String
+    let count: Int
+    let isCollapsed: Bool
+    let isSearching: Bool
+    let canExpandAll: Bool
+    let themeManager: ThemeManager
+    let onToggle: () -> Void
+    let onExpandAll: () -> Void
+    let onCollapseAll: () -> Void
+
+    var body: some View {
+        let p = themeManager.palette
+
+        Button(action: onToggle) {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .frame(width: 12)
+
+                Text(groupName)
+                    .font(themeManager.uiFont(sizeOffset: -2, weight: .semibold))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Text("\(count)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(p.field.swiftUIColor.opacity(0.8), in: Capsule())
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 6, enabled: !isSearching)
+        .disabled(isSearching)
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .help(isSearching ? "搜索筛选期间自动展开全部分组" : (isCollapsed ? "点击展开分组（共 \(count) 个会话）" : "点击折叠分组"))
+        .contextMenu {
+            Button(isCollapsed ? "展开此分组" : "折叠此分组", action: onToggle)
+                .disabled(isSearching)
+            Divider()
+            Button("展开所有分组", action: onExpandAll)
+                .disabled(isSearching || !canExpandAll)
+            Button("折叠所有分组", action: onCollapseAll)
+                .disabled(isSearching)
         }
     }
 }

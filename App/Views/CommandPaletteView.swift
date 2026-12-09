@@ -54,6 +54,11 @@ struct CommandPaletteView: View {
 
         if let tab = appState.activeTab {
             actions.append(
+                .action(id: "rename-tab", icon: "pencil", title: "重命名当前标签...", shortcut: nil) {
+                    appState.terminalTabPendingRename = tab
+                }
+            )
+            actions.append(
                 .action(id: "split-horizontal", icon: "rectangle.split.2x1", title: "左右分屏", shortcut: "⌘D") {
                     appState.splitActiveTab(axis: .horizontal)
                 }

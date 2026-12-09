@@ -302,6 +302,25 @@ public final class CredentialVault: @unchecked Sendable {
         }
     }
 
+    /// 将源会话在保险库中保存的凭据原子复制到目标会话（锁定时抛出 .locked；源会话无已保存凭据时返回 false）。
+    @discardableResult
+    public func copyCredentials(from sourceID: UUID, to targetID: UUID) throws -> Bool {
+        try lockObject.withLock {
+            guard unlockedFlag, let passwordBytes = masterPasswordBytes else {
+                throw VaultError.locked
+            }
+            guard var existing = cachedCredentials[sourceID.uuidString], !existing.isEmpty else {
+                return false
+            }
+            existing.updatedAt = Date()
+            var next = cachedCredentials
+            next[targetID.uuidString] = existing
+            try writeLockedVault(credentials: next, passwordBytes: passwordBytes, iterations: iterations)
+            cachedCredentials = next
+            return true
+        }
+    }
+
     /// 当前会话是否在保险库中存有非空凭据（锁定时返回 false）。
     public func hasSavedCredentials(for sessionID: UUID) -> Bool {
         lockObject.withLock {

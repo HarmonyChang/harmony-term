@@ -186,6 +186,18 @@ struct MainWindowView: View {
         } message: { tab in
             Text(terminalCloseConfirmationMessage(for: tab))
         }
+        .sheet(item: $appState.terminalTabPendingRename) { tab in
+            TerminalTabRenameSheet(
+                tab: tab,
+                themeManager: themeManager,
+                onConfirm: { newTitle in
+                    appState.renameTerminalTab(id: tab.id, customTitle: newTitle)
+                },
+                onCancel: {
+                    appState.requestFocusActiveTerminal()
+                }
+            )
+        }
     }
 
     private func terminalCloseConfirmationMessage(for tab: TerminalTabModel) -> String {
@@ -220,6 +232,8 @@ struct MainWindowView: View {
                             isActive: tab.id == appState.activeTabID && appState.activeEditorTabID == nil,
                             themeManager: themeManager,
                             onSelect: { appState.selectTerminalTab(id: tab.id) },
+                            onRename: { appState.terminalTabPendingRename = tab },
+                            onResetTitle: { appState.renameTerminalTab(id: tab.id, customTitle: nil) },
                             onClose: { appState.requestCloseTerminalTab(id: tab.id) }
                         )
                     }
@@ -818,6 +832,8 @@ private struct TabCapsuleItem: View {
     let isActive: Bool
     let themeManager: ThemeManager
     let onSelect: () -> Void
+    let onRename: () -> Void
+    let onResetTitle: () -> Void
     let onClose: () -> Void
 
     @State private var isHovered = false
@@ -825,15 +841,27 @@ private struct TabCapsuleItem: View {
     var body: some View {
         let p = themeManager.palette
 
-        HStack(spacing: 7) {
-            Circle()
-                .fill(tabDotColor(palette: p))
-                .frame(width: 6, height: 6)
+        HStack(spacing: 6) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(tabDotColor(palette: p))
+                    .frame(width: 6, height: 6)
 
-            Text(tab.title)
-                .font(themeManager.uiFont(sizeOffset: -1))
-                .foregroundStyle(isActive ? p.text.swiftUIColor : p.text2.swiftUIColor)
-                .lineLimit(1)
+                Text(tab.title)
+                    .font(themeManager.uiFont(sizeOffset: -1))
+                    .foregroundStyle(isActive ? p.text.swiftUIColor : p.text2.swiftUIColor)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                onSelect()
+                onRename()
+            }
+            .simultaneousGesture(
+                TapGesture(count: 1).onEnded {
+                    onSelect()
+                }
+            )
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -857,10 +885,24 @@ private struct TabCapsuleItem: View {
                 .stroke(isActive ? p.glassBorder.swiftUIColor : .clear, lineWidth: 1)
         )
         .contentShape(Capsule())
-        .help("\(tab.title) · \(tab.session.displayAddress)")
+        .help(helpText)
         .onHover { isHovered = $0 }
         .pointingHandCursor()
-        .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button("重命名标签...", action: onRename)
+            if tab.hasCustomTitle {
+                Button("恢复默认名称", action: onResetTitle)
+            }
+            Divider()
+            Button("关闭标签", role: .destructive, action: onClose)
+        }
+    }
+
+    private var helpText: String {
+        if tab.hasCustomTitle {
+            return "\(tab.title)（默认：\(tab.defaultTitle)）· \(tab.session.displayAddress)\n双击或右键可重命名标签"
+        }
+        return "\(tab.title) · \(tab.session.displayAddress)\n双击或右键可重命名标签"
     }
 
     private func tabDotColor(palette p: ThemePalette) -> Color {
@@ -869,6 +911,95 @@ private struct TabCapsuleItem: View {
         case .connecting, .reconnecting: return p.warning.swiftUIColor
         case .disconnected: return p.error.swiftUIColor
         }
+    }
+}
+
+private struct TerminalTabRenameSheet: View {
+    let tab: TerminalTabModel
+    let themeManager: ThemeManager
+    let onConfirm: (String?) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftTitle: String
+    @FocusState private var isFieldFocused: Bool
+
+    init(
+        tab: TerminalTabModel,
+        themeManager: ThemeManager,
+        onConfirm: @escaping (String?) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.tab = tab
+        self.themeManager = themeManager
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        _draftTitle = State(initialValue: tab.customTitle ?? tab.title)
+    }
+
+    var body: some View {
+        let p = themeManager.palette
+
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("重命名标签")
+                    .font(themeManager.uiFont(sizeOffset: 3, weight: .semibold))
+                    .foregroundStyle(p.text.swiftUIColor)
+                Text("默认名称：\(tab.defaultTitle) · \(tab.session.displayAddress)")
+                    .font(themeManager.uiFont(sizeOffset: -1))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            TextField("留空则恢复默认名称", text: $draftTitle)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit {
+                    submit()
+                }
+
+            HStack {
+                if tab.hasCustomTitle {
+                    Button("恢复默认") {
+                        onConfirm(nil)
+                        dismiss()
+                    }
+                    .pointingHandCursor()
+                }
+
+                Spacer()
+
+                Button("取消") {
+                    onCancel()
+                    dismiss()
+                }
+                .pointingHandCursor()
+                .keyboardShortcut(.cancelAction)
+
+                Button("确定") {
+                    submit()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent.swiftUIColor)
+                .pointingHandCursor()
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 380)
+        .background(p.surface.swiftUIColor)
+        .onAppear {
+            DispatchQueue.main.async {
+                isFieldFocused = true
+            }
+        }
+    }
+
+    private func submit() {
+        let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        onConfirm(trimmed.isEmpty ? nil : trimmed)
+        dismiss()
     }
 }
 

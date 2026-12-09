@@ -291,6 +291,9 @@ struct MasterPasswordSheetView: View {
         case .setup:
             return "该主密码保护整个 HarmonyTerm 软件及所有保存的连接凭据，无需为单个服务器单独设置。"
         case .unlock:
+            if appState.pendingDuplicateSessionAfterUnlock != nil {
+                return "复制会话时需要同步已保存的密码或私钥口令，请先输入软件主密码解锁。"
+            }
             return appState.pendingSessionAfterUnlock != nil
                 ? "已开启软件全局锁定保护，输入软件主密码解锁后即可连接全部服务器。"
                 : "输入软件全局主密码以恢复访问。"

@@ -36,6 +36,13 @@
 
 ## 最近完成
 
+- 2026-12-09 10:32 完成 `v0.1.2`（Build `3`）版本升级、文档同步与 GitHub Release 产物打包：升级工程 `MARKETING_VERSION` 为 `0.1.2`（Build `3`）及界面兜底版本号，同步中英文 `README` 与 `ROADMAP.md`，生成并校验 `HarmonyTerm-0.1.2-arm64.dmg`、`HarmonyTerm-0.1.2-arm64.zip` 与 `SHA256SUMS.txt`。
+
+- 2026-12-08 23:23 完成侧栏分组折叠、复制会话同步凭据与终端标签自定义名称三项功能：
+  - **侧栏分组折叠与持久化**：新增 `AppState` 折叠状态持久化（`harmonyterm.sidebar.collapsedGroups.v1`）与 `SidebarGroupHeader` 可折叠分组标题栏（带分组内会话数量胶囊、悬停高亮与右键「展开/折叠当前、展开全部、折叠全部」菜单）；搜索过滤期间自动展开全部匹配分组，新建或复制会话落在已折叠分组时自动展开。
+  - **复制会话同步复制保险库凭据**：在 `CredentialVault` 新增 `copyCredentials(from:to:)` 原子复制密码与私钥口令；在 `AppState.duplicateSession` 中检测锁定的凭据保险库并先引导输入主密码解锁，解锁后自动完成会话复制与凭据同步。
+  - **终端标签页自定义名称**：为 `TerminalTabModel` 补充 `defaultTitle` / `customTitle` 与 `setCustomTitle(_:)`（编辑底层会话配置时保持自定义名称不被覆盖），并在右侧标签胶囊栏支持双击或右键「重命名标签 / 恢复默认名称」（同步接入 `⌘K` 命令面板）。
+
 - 2026-12-01 21:00 完成 `v0.1.1`（Build `2`）版本升级、文档同步与 GitHub Release 产物打包：升级工程 `MARKETING_VERSION` 为 `0.1.1`（Build `2`）及界面兜底版本号，同步 `AGENTS.md`、中英文 `README` 与 `ROADMAP.md`，生成并校验 `HarmonyTerm-0.1.1-arm64.dmg`、`HarmonyTerm-0.1.1-arm64.zip` 与 `SHA256SUMS.txt`。
 
 - 2026-12-01 20:21 完成全应用悬停指针反馈与终端输入/SSH 网络卡顿排查优化：
@@ -71,6 +78,10 @@
 - 2026-11-26 23:44 完成 M0–M5 核心功能开发与集成打磨：交付基于 OpenSSH `ControlMaster` 复用的多标签终端与分屏、PBKDF2-SHA256 + AES-GCM 全局凭据保险库与 `harmony-askpass` 认证桥、多请求流水线 SFTP v3 双模式文件管理与断点续传、支持语法高亮与行级 Diff 的远程文本编辑器，以及 ProxyJump、端口转发、会话日志、快捷命令与 4 套主题自适应图标。
 
 ## 最近验证
+
+- 2026-12-09 10:32 完成 `v0.1.2`（Build `3`）全量构建、签名、本地更新与 Release 产物校验：`swift build --package-path Packages/HarmonyTermCore` 通过（`0.32s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零 Swift 源码编译警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField` 残留；已部署并校验 `.tmp/run/HarmonyTerm.app` 与 `/Applications/HarmonyTerm.app`（`CFBundleShortVersionString=0.1.2`、`CFBundleVersion=3`，`codesign --verify --deep --strict` 均通过）；生成 `HarmonyTerm-0.1.2-arm64.dmg`（`4.5M`）与 `HarmonyTerm-0.1.2-arm64.zip`（`3.8M`）并完成 `hdiutil verify` 与 `shasum -a 256 -c` 校验。
+
+- 2026-12-09 08:39 完成分组折叠、复制会话凭据与标签自定义名称全量编译及本地部署验证：`swift build --package-path Packages/HarmonyTermCore` 通过（`3.84s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零 Swift 源码编译警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField` 残留；已部署至 `.tmp/run/HarmonyTerm.app` 与 `/Applications/HarmonyTerm.app`（`codesign --verify --deep --strict` 均通过）并调用 `open` 发起打开，三项 UI 交互已由用户本地实机试用验收。
 
 - 2026-12-01 21:00 完成 `v0.1.1`（Build `2`）全量构建、签名与 Release 产物校验：`swift build --package-path Packages/HarmonyTermCore` 通过（`0.27s`）；`xcodebuild` Debug 与 Release (`arm64`) 均构建成功且零项目 Swift 编译警告；静态扫描确认 `App/Views`、`App/Editor`、`App/Terminal` 零硬编码颜色、`App/` 零原生 `SecureField` 残留；已部署并校验 `.tmp/run/HarmonyTerm.app` 与 `/Applications/HarmonyTerm.app`（`CFBundleShortVersionString=0.1.1`、`CFBundleVersion=2`，`codesign --verify --deep --strict` 均通过）；生成 `HarmonyTerm-0.1.1-arm64.dmg`（`4.4M`）与 `HarmonyTerm-0.1.1-arm64.zip`（`3.8M`）并完成 `hdiutil verify` 与 `shasum -a 256 -c` 校验。
 
