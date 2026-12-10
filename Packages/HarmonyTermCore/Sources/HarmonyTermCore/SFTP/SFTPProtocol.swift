@@ -286,6 +286,38 @@ public struct SFTPDirectoryEntry: Sendable, Equatable, Hashable, Identifiable {
     public var fileSize: UInt64 {
         attributes.size ?? 0
     }
+
+    public var ownerDisplayName: String {
+        let parts = longName.split(whereSeparator: \.isWhitespace)
+        if parts.count >= 4,
+           parts[0].count >= 10,
+           "-dlbcps".contains(parts[0].first ?? " ") {
+            return String(parts[2])
+        }
+        return attributes.uid.map(String.init) ?? "--"
+    }
+
+    public var groupDisplayName: String {
+        let parts = longName.split(whereSeparator: \.isWhitespace)
+        if parts.count >= 4,
+           parts[0].count >= 10,
+           "-dlbcps".contains(parts[0].first ?? " ") {
+            return String(parts[3])
+        }
+        return attributes.gid.map(String.init) ?? "--"
+    }
+
+    public var ownerGroupDisplay: String {
+        let owner = ownerDisplayName
+        let group = groupDisplayName
+        if owner == "--" {
+            return "--"
+        }
+        if group == "--" {
+            return owner
+        }
+        return "\(owner):\(group)"
+    }
 }
 
 public struct SFTPStatVFS: Sendable, Equatable {

@@ -6,6 +6,7 @@ import SwiftUI
 struct RemoteEditorView: View {
     @Bindable var tab: EditorTabModel
     let themeManager: ThemeManager
+    @State private var isConfirmingForceOverwrite = false
 
     var body: some View {
         let p = themeManager.palette
@@ -178,7 +179,7 @@ struct RemoteEditorView: View {
             .controlSize(.small)
             .pointingHandCursor()
             Button("强制覆盖") {
-                Task { await tab.save(forceOverwrite: true) }
+                isConfirmingForceOverwrite = true
             }
             .buttonStyle(.borderedProminent)
             .tint(p.warning.swiftUIColor)
@@ -188,6 +189,14 @@ struct RemoteEditorView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(p.elev.swiftUIColor)
+        .alert("确认强制覆盖远端文件？", isPresented: $isConfirmingForceOverwrite) {
+            Button("取消", role: .cancel) {}
+            Button("确认强制覆盖", role: .destructive) {
+                Task { await tab.save(forceOverwrite: true) }
+            }
+        } message: {
+            Text("「\(tab.remotePath)」自上次加载后已在服务器上被外部修改。强制覆盖将直接丢弃服务器上的最新改动，且无法撤销。")
+        }
     }
 
     @ViewBuilder

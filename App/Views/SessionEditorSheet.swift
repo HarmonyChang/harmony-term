@@ -31,6 +31,7 @@ struct SessionEditorSheet: View {
     @State private var shellPath: String = "/bin/zsh"
     @State private var shellArgumentsText: String = "-l"
     @State private var workingDirectory: String = "~"
+    @State private var promptTrimTag: Int = -1
 
     @State private var isFavorite: Bool = false
     @State private var overrideKeepAlive: Bool = false
@@ -179,6 +180,18 @@ struct SessionEditorSheet: View {
                             }
                         }
                     }
+                }
+
+                Section("终端提示符") {
+                    Picker("深目录精简", selection: $promptTrimTag) {
+                        Text("跟随全局设置").tag(-1)
+                        Divider()
+                        Text("关闭（完整目录 / 兼容堡垒机）").tag(0)
+                        Text("保留 1 级（.../当前目录）").tag(1)
+                        Text("保留 2 级（.../上级/当前）").tag(2)
+                        Text("保留 3 级（.../上上级/上级/当前）").tag(3)
+                    }
+                    .pointingHandCursor()
                 }
             }
             .formStyle(.grouped)
@@ -432,6 +445,7 @@ struct SessionEditorSheet: View {
     }
 
     private func populateInitialValues() {
+        promptTrimTag = existingSession?.promptDirectoryTrimDepth ?? -1
         let baseKeepAlive = existingSession?.keepAlive ?? defaultKeepAlive
         serverAliveInterval = baseKeepAlive.serverAliveInterval
         serverAliveCountMax = baseKeepAlive.serverAliveCountMax
@@ -534,6 +548,7 @@ struct SessionEditorSheet: View {
                 hostKeyPolicy: hostKeyPolicy,
                 proxyJump: trimmedJump.isEmpty ? nil : trimmedJump,
                 keepAlive: keepAlive,
+                promptDirectoryTrimDepth: promptTrimTag < 0 ? nil : promptTrimTag,
                 isFavorite: isFavorite,
                 notes: existingSession?.notes,
                 importSource: existingSession?.importSource,
@@ -576,6 +591,7 @@ struct SessionEditorSheet: View {
                 shellPath: finalShell,
                 shellArguments: args.isEmpty ? ["-l"] : args,
                 workingDirectory: workDir.isEmpty ? "~" : workDir,
+                promptDirectoryTrimDepth: promptTrimTag < 0 ? nil : promptTrimTag,
                 isFavorite: isFavorite,
                 notes: existingSession?.notes,
                 importSource: existingSession?.importSource,

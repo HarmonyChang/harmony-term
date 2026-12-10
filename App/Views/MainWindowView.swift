@@ -6,56 +6,76 @@ struct MainWindowView: View {
     @Bindable var appState: AppState
     let themeManager: ThemeManager
     @Environment(\.openWindow) private var openWindow
+    @State private var tooltipController = FloatingTooltipController()
 
     var body: some View {
         let p = themeManager.palette
 
         ZStack {
-            HStack(spacing: 8) {
-                SidebarView(appState: appState, themeManager: themeManager)
-                    .padding(.vertical, 8)
-                    .padding(.leading, 8)
+            GeometryReader { windowGeo in
+                let maxSidebar = max(200, min(440, windowGeo.size.width * 0.45))
+                let effectiveSidebarWidth = min(max(200, appState.sidebarWidth), maxSidebar)
 
-                VStack(spacing: 0) {
-                    tabToolbar(palette: p)
+                HStack(spacing: 0) {
+                    SidebarView(appState: appState, themeManager: themeManager)
+                        .frame(width: effectiveSidebarWidth)
+                        .padding(.vertical, 8)
+                        .padding(.leading, 8)
 
-                    if let errorMsg = appState.lastErrorMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.error.swiftUIColor)
-                            Text(errorMsg)
-                                .font(themeManager.uiFont(sizeOffset: -1))
-                                .foregroundStyle(p.text.swiftUIColor)
-                                .lineLimit(2)
-                            Spacer()
-                            Button {
-                                appState.lastErrorMessage = nil
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(p.muted.swiftUIColor)
-                                    .padding(4)
-                            }
-                            .buttonStyle(.plain)
-                            .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
-                            .help("关闭错误提示")
+                    SplitDragHandle(
+                        axis: .horizontal,
+                        palette: p,
+                        onDragStart: { effectiveSidebarWidth },
+                        onDragChange: { start, delta in
+                            appState.updateSidebarWidth(min(start + delta, maxSidebar))
+                        },
+                        onReset: {
+                            appState.resetSidebarWidth()
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(p.elev.swiftUIColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(p.error.swiftUIColor.opacity(0.45), lineWidth: 1)
-                        )
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 6)
+                    )
+
+                    VStack(spacing: 0) {
+                        tabToolbar(palette: p)
+
+                        if let errorMsg = appState.lastErrorMessage {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.error.swiftUIColor)
+                                Text(errorMsg)
+                                    .font(themeManager.uiFont(sizeOffset: -1))
+                                    .foregroundStyle(p.text.swiftUIColor)
+                                    .lineLimit(2)
+                                Spacer()
+                                Button {
+                                    appState.lastErrorMessage = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                        .padding(4)
+                                }
+                                .buttonStyle(.plain)
+                                .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+                                .help("关闭错误提示")
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(p.elev.swiftUIColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(p.error.swiftUIColor.opacity(0.45), lineWidth: 1)
+                            )
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 6)
+                        }
+
+                        workspaceStage(palette: p)
+                            .padding(.horizontal, 8)
+
+                        statusBar(palette: p)
                     }
-
-                    workspaceStage(palette: p)
-                        .padding(.horizontal, 8)
-
-                    statusBar(palette: p)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
 
@@ -68,6 +88,7 @@ struct MainWindowView: View {
             }
         }
         .background(p.bg.swiftUIColor.ignoresSafeArea())
+        .floatingTooltipHost(controller: tooltipController, palette: p)
         .onAppear {
             themeManager.attachToApplicationIfNeeded()
         }
@@ -260,7 +281,7 @@ struct MainWindowView: View {
                     .buttonStyle(.plain)
                     .focusable(false)
                     .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                    .help("新建本地终端 (⌘T)")
+                    .quickTooltip("新建本地终端 (⌘T)")
                 }
             }
 
@@ -284,7 +305,7 @@ struct MainWindowView: View {
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .disabled(!activeEditor.isDirty || activeEditor.isSaving)
-                        .help("保存到服务器 (⌘S)")
+                        .quickTooltip("保存到服务器 (⌘S)")
 
                         Button {
                             appState.showFindInActiveTerminal()
@@ -297,7 +318,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("在编辑器中查找 (⌘F)")
+                        .quickTooltip("在编辑器中查找 (⌘F)")
                     } else if let activeTab = appState.activeTab {
                         Button {
                             appState.reconnectTab(id: activeTab.id)
@@ -310,7 +331,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("重新连接")
+                        .quickTooltip("重新连接当前会话")
 
                         Button {
                             appState.clearActiveTerminal()
@@ -323,7 +344,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("清屏")
+                        .quickTooltip("清空终端屏幕")
 
                         Button {
                             appState.showFindInActiveTerminal()
@@ -336,7 +357,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("终端内查找 (⌘F)")
+                        .quickTooltip("在终端内查找 (⌘F)")
 
                         Menu {
                             Button("左右分屏 (⌘D)") {
@@ -361,7 +382,7 @@ struct MainWindowView: View {
                         .focusable(false)
                         .fixedSize()
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("终端分屏")
+                        .quickTooltip("终端分屏（左右 / 上下）")
 
                         Button {
                             appState.isPresentingQuickCommands.toggle()
@@ -374,7 +395,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("快捷命令")
+                        .quickTooltip("快捷命令面板")
                         .popover(isPresented: $appState.isPresentingQuickCommands, arrowEdge: .bottom) {
                             QuickCommandsPopoverView(appState: appState, themeManager: themeManager)
                         }
@@ -390,7 +411,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help(activeTab.focusedPane.isLogging ? "停止会话日志" : "开始会话日志")
+                        .quickTooltip(activeTab.focusedPane.isLogging ? "停止录制会话日志" : "录制当前会话输出日志")
 
                         if activeTab.session.protocolType == .ssh {
                             Button {
@@ -408,7 +429,7 @@ struct MainWindowView: View {
                             .buttonStyle(.plain)
                             .focusable(false)
                             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                            .help("端口转发管理")
+                            .quickTooltip("SSH 端口转发管理")
                         }
                     }
 
@@ -424,7 +445,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("显示 / 隐藏远端文件面板 (⌘⇧F)")
+                        .quickTooltip("显示 / 隐藏远端文件面板 (⌘⇧F)")
 
                         Button {
                             if appState.requestAccessToRemoteFileManager() {
@@ -439,7 +460,7 @@ struct MainWindowView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .help("弹出独立双栏文件窗口")
+                        .quickTooltip("弹出独立双栏 SFTP 文件窗口")
                     }
                 }
                 .padding(2)
@@ -454,27 +475,68 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private func workspaceStage(palette p: ThemePalette) -> some View {
-        if appState.isFilePanelVisible, let fileManager = appState.activeRemoteFileManager {
-            switch appState.filePanelDockEdge {
-            case .trailing:
-                HStack(spacing: 8) {
-                    primaryStage(palette: p)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let visibleFileManager: FileManagerModel? = appState.isFilePanelVisible
+            ? appState.activeRemoteFileManager
+            : nil
+        let isTrailing = appState.filePanelDockEdge == .trailing
+        let layout = isTrailing
+            ? AnyLayout(HStackLayout(spacing: 0))
+            : AnyLayout(VStackLayout(spacing: 0))
+
+        GeometryReader { geo in
+            let safeWidth = max(0, geo.size.width)
+            let safeHeight = max(0, geo.size.height)
+
+            let minTrailing: CGFloat = 240
+            let maxTrailing = max(minTrailing, safeWidth - 260)
+            let desiredTrailing = min(max(minTrailing, appState.filePanelTrailingWidth), maxTrailing)
+            let effectivePanelWidth = min(desiredTrailing, max(0, safeWidth - 8))
+
+            let minBottom: CGFloat = 160
+            let maxBottom = max(minBottom, safeHeight - 180)
+            let desiredBottom = min(max(minBottom, appState.filePanelBottomHeight), maxBottom)
+            let effectivePanelHeight = min(desiredBottom, max(0, safeHeight - 8))
+
+            let primaryWidth: CGFloat = (visibleFileManager != nil && isTrailing)
+                ? max(0, safeWidth - effectivePanelWidth - 8)
+                : safeWidth
+            let primaryHeight: CGFloat = (visibleFileManager != nil && !isTrailing)
+                ? max(0, safeHeight - effectivePanelHeight - 8)
+                : safeHeight
+
+            layout {
+                primaryStage(palette: p)
+                    .frame(width: primaryWidth, height: primaryHeight)
+
+                if let fileManager = visibleFileManager {
+                    SplitDragHandle(
+                        axis: isTrailing ? .horizontal : .vertical,
+                        palette: p,
+                        onDragStart: { isTrailing ? effectivePanelWidth : effectivePanelHeight },
+                        onDragChange: { start, delta in
+                            if isTrailing {
+                                appState.updateFilePanelTrailingWidth(min(max(minTrailing, start - delta), maxTrailing))
+                            } else {
+                                appState.updateFilePanelBottomHeight(min(max(minBottom, start - delta), maxBottom))
+                            }
+                        },
+                        onReset: {
+                            if isTrailing {
+                                appState.resetFilePanelTrailingWidth()
+                            } else {
+                                appState.resetFilePanelBottomHeight()
+                            }
+                        }
+                    )
 
                     dockedFilePanel(fileManager: fileManager)
-                        .frame(minWidth: 290, idealWidth: 340, maxWidth: 420)
-                }
-            case .bottom:
-                VStack(spacing: 8) {
-                    primaryStage(palette: p)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    dockedFilePanel(fileManager: fileManager)
-                        .frame(minHeight: 200, idealHeight: 250, maxHeight: 320)
+                        .frame(
+                            width: isTrailing ? effectivePanelWidth : safeWidth,
+                            height: isTrailing ? safeHeight : effectivePanelHeight
+                        )
                 }
             }
-        } else {
-            primaryStage(palette: p)
+            .frame(width: safeWidth, height: safeHeight, alignment: .topLeading)
         }
     }
 
@@ -503,7 +565,7 @@ struct MainWindowView: View {
                 }
             },
             onClose: {
-                appState.isFilePanelVisible = false
+                appState.hideFilePanel()
             }
         )
     }
@@ -511,63 +573,77 @@ struct MainWindowView: View {
     @ViewBuilder
     private func terminalStage(palette p: ThemePalette) -> some View {
         if let activeTab = appState.activeTab {
-            if let splitPane = activeTab.splitPane {
-                Group {
-                    switch activeTab.splitAxis {
-                    case .horizontal:
-                        HStack(spacing: 6) {
-                            singleTerminalPane(
-                                pane: activeTab,
-                                isFocused: !activeTab.isSecondaryPaneFocused,
-                                showFocusRing: true,
-                                allowCloseSplit: false,
-                                onFocus: { activeTab.isSecondaryPaneFocused = false },
-                                onCloseSplit: {},
-                                palette: p
-                            )
-                            singleTerminalPane(
-                                pane: splitPane,
-                                isFocused: activeTab.isSecondaryPaneFocused,
-                                showFocusRing: true,
-                                allowCloseSplit: true,
-                                onFocus: { activeTab.isSecondaryPaneFocused = true },
-                                onCloseSplit: { activeTab.closeSplitPane() },
-                                palette: p
-                            )
-                        }
-                    case .vertical:
-                        VStack(spacing: 6) {
-                            singleTerminalPane(
-                                pane: activeTab,
-                                isFocused: !activeTab.isSecondaryPaneFocused,
-                                showFocusRing: true,
-                                allowCloseSplit: false,
-                                onFocus: { activeTab.isSecondaryPaneFocused = false },
-                                onCloseSplit: {},
-                                palette: p
-                            )
-                            singleTerminalPane(
-                                pane: splitPane,
-                                isFocused: activeTab.isSecondaryPaneFocused,
-                                showFocusRing: true,
-                                allowCloseSplit: true,
-                                onFocus: { activeTab.isSecondaryPaneFocused = true },
-                                onCloseSplit: { activeTab.closeSplitPane() },
-                                palette: p
-                            )
-                        }
+            let splitPane = activeTab.splitPane
+            let isHorizontal = activeTab.splitAxis == .horizontal
+            let layout = isHorizontal
+                ? AnyLayout(HStackLayout(spacing: 0))
+                : AnyLayout(VStackLayout(spacing: 0))
+
+            GeometryReader { geo in
+                let safeWidth = max(0, geo.size.width)
+                let safeHeight = max(0, geo.size.height)
+
+                let usableWidth = max(0, safeWidth - 8)
+                let firstWidth = splitPane != nil
+                    ? max(0, min(usableWidth, usableWidth * activeTab.splitRatio))
+                    : safeWidth
+                let secondWidth = max(0, usableWidth - firstWidth)
+
+                let usableHeight = max(0, safeHeight - 8)
+                let firstHeight = splitPane != nil
+                    ? max(0, min(usableHeight, usableHeight * activeTab.splitRatio))
+                    : safeHeight
+                let secondHeight = max(0, usableHeight - firstHeight)
+
+                let primaryWidth = isHorizontal ? firstWidth : safeWidth
+                let primaryHeight = isHorizontal ? safeHeight : firstHeight
+
+                layout {
+                    singleTerminalPane(
+                        pane: activeTab,
+                        isFocused: splitPane == nil ? true : !activeTab.isSecondaryPaneFocused,
+                        showFocusRing: splitPane != nil,
+                        allowCloseSplit: false,
+                        onFocus: {
+                            if splitPane != nil {
+                                activeTab.isSecondaryPaneFocused = false
+                            }
+                        },
+                        onCloseSplit: {},
+                        palette: p
+                    )
+                    .frame(width: primaryWidth, height: primaryHeight)
+
+                    if let splitPane {
+                        SplitDragHandle(
+                            axis: isHorizontal ? .horizontal : .vertical,
+                            palette: p,
+                            onDragStart: { isHorizontal ? firstWidth : firstHeight },
+                            onDragChange: { start, delta in
+                                let total = isHorizontal ? max(1, usableWidth) : max(1, usableHeight)
+                                activeTab.updateSplitRatio((start + delta) / total)
+                            },
+                            onReset: {
+                                activeTab.resetSplitRatio()
+                            }
+                        )
+
+                        singleTerminalPane(
+                            pane: splitPane,
+                            isFocused: activeTab.isSecondaryPaneFocused,
+                            showFocusRing: true,
+                            allowCloseSplit: true,
+                            onFocus: { activeTab.isSecondaryPaneFocused = true },
+                            onCloseSplit: { activeTab.closeSplitPane() },
+                            palette: p
+                        )
+                        .frame(
+                            width: isHorizontal ? secondWidth : safeWidth,
+                            height: isHorizontal ? safeHeight : secondHeight
+                        )
                     }
                 }
-            } else {
-                singleTerminalPane(
-                    pane: activeTab,
-                    isFocused: true,
-                    showFocusRing: false,
-                    allowCloseSplit: false,
-                    onFocus: {},
-                    onCloseSplit: {},
-                    palette: p
-                )
+                .frame(width: safeWidth, height: safeHeight, alignment: .topLeading)
             }
         } else {
             ZStack {
@@ -799,6 +875,8 @@ struct MainWindowView: View {
 
                 Spacer()
 
+                promptTrimStatusMenu(pane: pane, palette: p)
+
                 Text("UTF-8")
                     .foregroundStyle(p.muted.swiftUIColor)
 
@@ -816,6 +894,77 @@ struct MainWindowView: View {
         .font(themeManager.uiFont(sizeOffset: -2))
         .frame(height: 30)
         .padding(.horizontal, 14)
+    }
+
+    @ViewBuilder
+    private func promptTrimStatusMenu(pane: TerminalTabModel, palette p: ThemePalette) -> some View {
+        let effectiveDepth = pane.effectivePromptDirectoryTrimDepth
+        let effectiveOption = PromptDirectoryTrimOption.normalized(depth: effectiveDepth)
+        let sourceDescription: String = {
+            if pane.hasFallenBackFromCompactPrompt {
+                return "当前连接：远端已自动回退为标准登录模式"
+            }
+            if pane.session.promptDirectoryTrimDepth != nil {
+                return "当前会话独立设置：\(effectiveOption.displayName)"
+            }
+            return "全局默认：\(effectiveOption.displayName)"
+        }()
+
+        Menu {
+            Text(sourceDescription)
+
+            Section("全局默认（新建 / 重连生效）") {
+                ForEach(PromptDirectoryTrimOption.allCases) { option in
+                    Button {
+                        themeManager.settings.promptDirectoryTrimOption = option
+                    } label: {
+                        if themeManager.settings.promptDirectoryTrimOption == option {
+                            Label(option.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(option.displayName)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Section("当前终端立即生效（发送指令）") {
+                Button("精简为 3 级（.../上上级/上级/当前）") {
+                    appState.applyCompactPromptToActivePane(depth: 3)
+                }
+                .disabled(pane.connectionState != .connected)
+
+                Button("精简为 2 级（.../上级/当前）") {
+                    appState.applyCompactPromptToActivePane(depth: 2)
+                }
+                .disabled(pane.connectionState != .connected)
+
+                Button("精简为 1 级（.../当前目录）") {
+                    appState.applyCompactPromptToActivePane(depth: 1)
+                }
+                .disabled(pane.connectionState != .connected)
+
+                Button("恢复完整目录提示符") {
+                    appState.applyCompactPromptToActivePane(depth: 0)
+                }
+                .disabled(pane.connectionState != .connected)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: (pane.hasFallenBackFromCompactPrompt || effectiveDepth <= 0) ? "folder" : "folder.badge.minus")
+                    .font(.system(size: 10))
+                Text(pane.hasFallenBackFromCompactPrompt ? "目录: 标准(已回退)" : "目录: \(effectiveOption.shortLabel)")
+            }
+            .foregroundStyle(p.text2.swiftUIColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+        .quickTooltip("设置终端深目录精简层级，或立即应用到当前窗口", edge: .top)
     }
 
     private func statusColor(_ state: ConnectionState, palette p: ThemePalette) -> Color {

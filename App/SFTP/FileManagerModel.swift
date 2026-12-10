@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import HarmonyTermCore
 import Observation
@@ -25,6 +26,18 @@ struct LocalFileEntry: Identifiable, Hashable, Sendable {
     let fileSize: UInt64
     let modifiedAt: Date?
     let permissionsOctal: String
+    let ownerName: String
+    let groupName: String
+
+    var ownerGroupDisplay: String {
+        if ownerName == "--" {
+            return "--"
+        }
+        if groupName == "--" {
+            return ownerName
+        }
+        return "\(ownerName):\(groupName)"
+    }
 }
 
 @Observable
@@ -252,7 +265,9 @@ final class FileManagerModel {
     // MARK: - Remote Navigation & CRUD
 
     func navigateRemote(to rawPath: String) async {
-        let normalized = SFTPPath.normalized(rawPath)
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
         isRemoteLoading = true
         remoteErrorMessage = nil
         defer { isRemoteLoading = false }
@@ -262,7 +277,20 @@ final class FileManagerModel {
                 await connectIfNeeded(navigateToHome: false)
                 guard isConnected else { return }
             }
-            let resolved = (try? await client.realPath(normalized)) ?? normalized
+            let candidatePath: String
+            if trimmed == "~" {
+                candidatePath = try await client.realPath(".")
+            } else if trimmed.hasPrefix("~/") {
+                let homePath = try await client.realPath(".")
+                let suffix = String(trimmed.dropFirst(2))
+                candidatePath = suffix.isEmpty ? homePath : SFTPPath.joining(homePath, name: suffix)
+            } else if trimmed.hasPrefix("/") {
+                candidatePath = SFTPPath.normalized(trimmed)
+            } else {
+                candidatePath = SFTPPath.joining(remoteCurrentPath, name: trimmed)
+            }
+
+            let resolved = (try? await client.realPath(candidatePath)) ?? candidatePath
             let items = try await client.listDirectory(resolved)
             remoteCurrentPath = resolved
             remoteEntries = items
@@ -420,6 +448,27 @@ final class FileManagerModel {
         refreshLocal()
     }
 
+    func navigateLocal(toPath rawPath: String) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let targetPath: String
+        if trimmed == "~" || trimmed.hasPrefix("~/") {
+            targetPath = (trimmed as NSString).expandingTildeInPath
+        } else if trimmed.hasPrefix("/") {
+            targetPath = SFTPPath.normalized(trimmed)
+        } else {
+            targetPath = localCurrentURL.appendingPathComponent(trimmed).standardizedFileURL.path
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: targetPath, isDirectory: &isDir), isDir.boolValue else {
+            localErrorMessage = "本地目录不存在或不是文件夹：\(trimmed)"
+            return
+        }
+        navigateLocal(to: URL(fileURLWithPath: targetPath, isDirectory: true))
+    }
+
     func navigateLocalUp() {
         let parent = localCurrentURL.deletingLastPathComponent()
         guard parent.path != localCurrentURL.path else { return }
@@ -445,6 +494,8 @@ final class FileManagerModel {
                 let modified = values?.contentModificationDate
                 let attrs = try? fm.attributesOfItem(atPath: itemURL.path)
                 let mode = (attrs?[.posixPermissions] as? NSNumber)?.uint32Value ?? 0
+                let ownerName = (attrs?[.ownerAccountName] as? String) ?? "--"
+                let groupName = (attrs?[.groupOwnerAccountName] as? String) ?? "--"
                 entries.append(
                     LocalFileEntry(
                         url: itemURL,
@@ -453,7 +504,9 @@ final class FileManagerModel {
                         isSymlink: isLink,
                         fileSize: size,
                         modifiedAt: modified,
-                        permissionsOctal: String(format: "%04o", mode & 0o7777)
+                        permissionsOctal: String(format: "%04o", mode & 0o7777),
+                        ownerName: ownerName,
+                        groupName: groupName
                     )
                 )
             }
@@ -525,6 +578,35 @@ final class FileManagerModel {
     static func formatDate(_ date: Date?) -> String {
         guard let date else { return "--" }
         return sharedDateFormatter.string(from: date)
+    }
+
+    static func isSensitiveRemotePath(_ path: String) -> Bool {
+        let normalized = SFTPPath.normalized(path)
+        let exactTargets: Set<String> = [
+            "/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+            "/boot", "/var", "/opt", "/root", "/System", "/Library", "/Applications",
+        ]
+        if exactTargets.contains(normalized) {
+            return true
+        }
+        let sensitivePrefixes = [
+            "/etc/", "/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/boot/", "/System/",
+        ]
+        return sensitivePrefixes.contains { normalized.hasPrefix($0) }
+    }
+
+    static func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    static func summarizeItemNames(_ names: [String], maxShown: Int = 5) -> String {
+        guard !names.isEmpty else { return "" }
+        let shown = names.prefix(maxShown).joined(separator: "、")
+        if names.count > maxShown {
+            return "\(shown) 等共 \(names.count) 项"
+        }
+        return shown
     }
 
     private static let sharedDateFormatter: DateFormatter = {

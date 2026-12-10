@@ -65,6 +65,7 @@ struct TransferQueueDrawerView: View {
     var compact: Bool = false
 
     @State private var applyConflictToAll = false
+    @State private var isConfirmingOverwritePolicy = false
 
     var body: some View {
         let p = themeManager.palette
@@ -83,7 +84,11 @@ struct TransferQueueDrawerView: View {
                 Picker("冲突", selection: Binding(
                     get: { model.conflictPolicy },
                     set: { policy in
-                        Task { await model.updateConflictPolicy(policy) }
+                        if policy == .overwrite && model.conflictPolicy != .overwrite {
+                            isConfirmingOverwritePolicy = true
+                        } else {
+                            Task { await model.updateConflictPolicy(policy) }
+                        }
                     }
                 )) {
                     ForEach(TransferConflictPolicy.allCases, id: \.self) { policy in
@@ -129,6 +134,14 @@ struct TransferQueueDrawerView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(p.border.swiftUIColor, lineWidth: 1)
         )
+        .alert("确认开启「直接覆盖」策略？", isPresented: $isConfirmingOverwritePolicy) {
+            Button("取消", role: .cancel) {}
+            Button("确认开启", role: .destructive) {
+                Task { await model.updateConflictPolicy(.overwrite) }
+            }
+        } message: {
+            Text("开启后，传输遇到同名文件将不再询问，直接覆盖目标文件内容，可能导致已有数据丢失。")
+        }
     }
 
     @ViewBuilder
@@ -289,14 +302,51 @@ struct TransferQueueDrawerView: View {
 // MARK: - File Action Sheets
 
 struct RemoteNamePromptSheet: View {
+    struct ConfirmationSpec {
+        let title: String
+        let confirmLabel: String
+        let message: String
+        let isDestructive: Bool
+
+        @MainActor
+        static func remoteRename(
+            entry: SFTPDirectoryEntry,
+            newName: String,
+            existingEntries: [SFTPDirectoryEntry]
+        ) -> ConfirmationSpec? {
+            guard newName != entry.name else { return nil }
+            let hasCollision = existingEntries.contains { $0.name == newName && $0.path != entry.path }
+            let targetPath = SFTPPath.joining(SFTPPath.parent(of: entry.path), name: newName)
+            var lines = [
+                "原名称：\(entry.name)",
+                "新名称：\(newName)",
+                "目标路径：\(targetPath)",
+            ]
+            if hasCollision {
+                lines.append("警告：当前目录已存在同名项目「\(newName)」，重命名可能直接覆盖已有文件。")
+            }
+            if FileManagerModel.isSensitiveRemotePath(entry.path) {
+                lines.append("注意：该操作位于系统敏感目录。")
+            }
+            return ConfirmationSpec(
+                title: "确认重命名？",
+                confirmLabel: "确认重命名",
+                message: lines.joined(separator: "\n"),
+                isDestructive: hasCollision
+            )
+        }
+    }
+
     let title: String
     let message: String
     let confirmLabel: String
     @State var inputText: String
     let themeManager: ThemeManager
+    var confirmationProvider: ((String) -> ConfirmationSpec?)? = nil
     let onConfirm: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var pendingConfirmation: (value: String, spec: ConfirmationSpec)?
 
     var body: some View {
         let p = themeManager.palette
@@ -331,11 +381,42 @@ struct RemoteNamePromptSheet: View {
         .padding(18)
         .frame(width: 360)
         .background(p.surface.swiftUIColor)
+        .alert(
+            pendingConfirmation?.spec.title ?? "确认操作？",
+            isPresented: Binding(
+                get: { pendingConfirmation != nil },
+                set: { if !$0 { pendingConfirmation = nil } }
+            ),
+            presenting: pendingConfirmation
+        ) { pending in
+            Button("取消", role: .cancel) {
+                pendingConfirmation = nil
+            }
+            if pending.spec.isDestructive {
+                Button(pending.spec.confirmLabel, role: .destructive) {
+                    pendingConfirmation = nil
+                    onConfirm(pending.value)
+                    dismiss()
+                }
+            } else {
+                Button(pending.spec.confirmLabel) {
+                    pendingConfirmation = nil
+                    onConfirm(pending.value)
+                    dismiss()
+                }
+            }
+        } message: { pending in
+            Text(pending.spec.message)
+        }
     }
 
     private func submit() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if let spec = confirmationProvider?(trimmed) {
+            pendingConfirmation = (trimmed, spec)
+            return
+        }
         onConfirm(trimmed)
         dismiss()
     }
@@ -348,11 +429,13 @@ struct RemoteChmodSheet: View {
     let onConfirm: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingApply = false
 
     var body: some View {
         let p = themeManager.palette
         let parsedMode = UInt32(octalMode.trimmingCharacters(in: .whitespacesAndNewlines), radix: 8)
         let previewAttrs = parsedMode.map { SFTPFileAttributes(permissions: $0) }
+        let formattedNewOctal = parsedMode.map { String(format: "%04o", $0) } ?? octalMode
 
         VStack(alignment: .leading, spacing: 14) {
             Text("修改权限：\(entry.name)")
@@ -379,8 +462,7 @@ struct RemoteChmodSheet: View {
                     .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
                 Button("应用") {
-                    onConfirm(octalMode)
-                    dismiss()
+                    isConfirmingApply = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent.swiftUIColor)
@@ -392,5 +474,52 @@ struct RemoteChmodSheet: View {
         .padding(18)
         .frame(width: 360)
         .background(p.surface.swiftUIColor)
+        .alert("确认修改权限？", isPresented: $isConfirmingApply) {
+            Button("取消", role: .cancel) {}
+            if let mode = parsedMode, isRiskyChmod(mode: mode) {
+                Button("确认修改", role: .destructive) {
+                    onConfirm(octalMode)
+                    dismiss()
+                }
+            } else {
+                Button("确认修改") {
+                    onConfirm(octalMode)
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(chmodConfirmationMessage(parsedMode: parsedMode, formattedNewOctal: formattedNewOctal))
+        }
+    }
+
+    private func isRiskyChmod(mode: UInt32) -> Bool {
+        mode == 0
+            || mode == 0o777
+            || mode > 0o777
+            || (entry.isDirectory && (mode & 0o100) == 0)
+            || FileManagerModel.isSensitiveRemotePath(entry.path)
+    }
+
+    private func chmodConfirmationMessage(parsedMode: UInt32?, formattedNewOctal: String) -> String {
+        var lines: [String] = [
+            "目标路径：\(entry.path)",
+            "权限变更：\(entry.attributes.permissionsOctalString) -> \(formattedNewOctal)",
+        ]
+        if let mode = parsedMode {
+            if mode == 0 {
+                lines.append("警告：设为 0000 后将移除全部读写执行权限。")
+            } else if mode == 0o777 {
+                lines.append("警告：0777 将向所有用户开放写和执行权限，存在安全风险。")
+            } else if mode > 0o777 {
+                lines.append("警告：包含 SUID / SGID / Sticky 特殊权限位，请确认安全影响。")
+            }
+            if entry.isDirectory && (mode & 0o100) == 0 {
+                lines.append("警告：目录缺少所有者执行权限（x）可能导致无法进入该目录。")
+            }
+        }
+        if FileManagerModel.isSensitiveRemotePath(entry.path) {
+            lines.append("注意：该目标位于系统敏感目录。")
+        }
+        return lines.joined(separator: "\n")
     }
 }

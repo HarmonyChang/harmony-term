@@ -8,6 +8,7 @@ struct EditorDiffSheetView: View {
     let themeManager: ThemeManager
 
     @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingForceOverwrite = false
 
     var body: some View {
         let p = themeManager.palette
@@ -91,8 +92,7 @@ struct EditorDiffSheetView: View {
                 .pointingHandCursor()
 
                 Button("以当前内容覆盖远端") {
-                    dismiss()
-                    Task { await tab.save(forceOverwrite: true) }
+                    isConfirmingForceOverwrite = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.warning.swiftUIColor)
@@ -102,6 +102,15 @@ struct EditorDiffSheetView: View {
         .padding(16)
         .frame(width: 780, height: 520)
         .background(p.surface.swiftUIColor)
+        .alert("确认强制覆盖远端文件？", isPresented: $isConfirmingForceOverwrite) {
+            Button("取消", role: .cancel) {}
+            Button("确认覆盖", role: .destructive) {
+                dismiss()
+                Task { await tab.save(forceOverwrite: true) }
+            }
+        } message: {
+            Text("「\(tab.remotePath)」在服务器上存在未合并的外部修改，当前内容将直接覆盖远端版本。")
+        }
     }
 
     private func marker(for kind: DiffLineKind) -> String {

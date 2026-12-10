@@ -170,7 +170,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-                .help(appState.isVaultUnlocked ? "锁定软件 (⌘⇧L)" : (appState.isVaultInitialized ? "解锁软件" : "开启软件全局密码锁"))
+                .quickTooltip(appState.isVaultUnlocked ? "锁定软件 (⌘⇧L)" : (appState.isVaultInitialized ? "解锁软件" : "开启软件全局密码锁"), edge: .top)
 
                 Button {
                     appState.isPresentingImportSheet = true
@@ -183,7 +183,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-                .help("导入会话 (⌘I)")
+                .quickTooltip("导入会话 (⌘I)", edge: .top)
 
                 Button {
                     openSettings()
@@ -196,7 +196,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-                .help("设置 (⌘,)")
+                .quickTooltip("设置 (⌘,)", edge: .top)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -206,7 +206,6 @@ struct SidebarView: View {
                     .frame(height: 1)
             }
         }
-        .frame(width: 268)
         .background(p.glass.swiftUIColor)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(

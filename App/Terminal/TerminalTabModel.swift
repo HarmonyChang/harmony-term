@@ -65,7 +65,9 @@ final class TerminalTabModel: Identifiable {
     var isSplitChild: Bool
     var splitPane: TerminalTabModel?
     var splitAxis: TerminalSplitAxis = .horizontal
+    var splitRatio: CGFloat = 0.5
     var isSecondaryPaneFocused: Bool = false
+    var isFilePanelVisible: Bool = false
 
     var isLogging: Bool = false
     var activeLogFileURL: URL?
@@ -90,6 +92,9 @@ final class TerminalTabModel: Identifiable {
     private var hasDeferredReconnectUntilUnlock = false
     private var isShowingCountdownLine = false
     private var launchGeneration: Int = 0
+    private var launchedWithCompactPromptWrapper = false
+    private(set) var hasFallenBackFromCompactPrompt = false
+    private var connectedAt: Date?
     private var reconnectPolicy = TerminalReconnectPolicy()
     private var reconnectTask: Task<Void, Never>?
     private var connectionVerificationTask: Task<Void, Never>?
@@ -156,6 +161,18 @@ final class TerminalTabModel: Identifiable {
         return interval > 0 ? "保活 \(interval)s" : "保活 关闭"
     }
 
+    var effectivePromptDirectoryTrimDepth: Int {
+        let raw = session.promptDirectoryTrimDepth
+            ?? themeManager?.settings.promptDirectoryTrimDepth
+            ?? PromptDirectoryTrimOption.keep2.rawValue
+        return PromptDirectoryTrimOption.normalized(depth: raw).rawValue
+    }
+
+    func applyCompactPromptToLiveShell(depth: Int) {
+        guard case .connected = connectionState else { return }
+        sendText(SSHCommandBuilder.liveCompactPromptShellCommand(depth: depth))
+    }
+
     var focusedPane: TerminalTabModel {
         if isSecondaryPaneFocused, let splitPane {
             return splitPane
@@ -196,6 +213,15 @@ final class TerminalTabModel: Identifiable {
         splitPane?.terminateProcess()
         splitPane = nil
         isSecondaryPaneFocused = false
+        splitRatio = 0.5
+    }
+
+    func updateSplitRatio(_ ratio: CGFloat) {
+        splitRatio = min(max(0.2, ratio), 0.8)
+    }
+
+    func resetSplitRatio() {
+        splitRatio = 0.5
     }
 
     func detachSplitPaneForPromotion() -> TerminalTabModel? {
@@ -259,7 +285,11 @@ final class TerminalTabModel: Identifiable {
     }
 
     func applyUpdatedSession(_ updated: Session) {
+        let promptTrimChanged = session.promptDirectoryTrimDepth != updated.promptDirectoryTrimDepth
         session = updated
+        if promptTrimChanged {
+            hasFallenBackFromCompactPrompt = false
+        }
         let baseName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? updated.displayAddress
             : updated.name
@@ -287,6 +317,7 @@ final class TerminalTabModel: Identifiable {
         connectionVerificationTask = nil
         isManuallyClosed = false
         hasDeferredReconnectUntilUnlock = false
+        hasFallenBackFromCompactPrompt = false
         reconnectPolicy.resetForManualReconnect()
         self.autoReconnectEnabled = autoReconnectEnabled
         if terminalView.process.running {
@@ -434,6 +465,8 @@ final class TerminalTabModel: Identifiable {
         authAbortReason = "已取消身份验证"
         hasDeferredReconnectUntilUnlock = false
         isShowingCountdownLine = false
+        launchedWithCompactPromptWrapper = false
+        connectedAt = nil
         launchGeneration &+= 1
         let currentGeneration = launchGeneration
         connectionVerificationTask?.cancel()
@@ -448,11 +481,14 @@ final class TerminalTabModel: Identifiable {
         do {
             let askpassConfig = session.protocolType == .ssh ? askpassConfigProvider?(session) : nil
             askpassTicketToken = askpassConfig?.token
+            let trimDepth = hasFallenBackFromCompactPrompt ? 0 : effectivePromptDirectoryTrimDepth
             let spec = try SSHCommandBuilder.buildLaunchSpec(
                 for: session,
                 defaultKeepAlive: defaultKeepAlive,
-                askpassConfig: askpassConfig
+                askpassConfig: askpassConfig,
+                promptDirectoryTrimDepth: trimDepth
             )
+            launchedWithCompactPromptWrapper = spec.usedCompactPromptWrapper
             if let socketPath = spec.controlSocketPath {
                 controlSocketPath = socketPath
                 registry?.register(socketPath: socketPath)
@@ -521,6 +557,7 @@ final class TerminalTabModel: Identifiable {
             return
         }
         connectionState = .connected
+        connectedAt = Date()
         reconnectPolicy.markConnectionEstablished()
         connectionVerificationTask?.cancel()
         connectionVerificationTask = nil
@@ -567,6 +604,52 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
             return
         }
 
+        let isEarlyStartupExit = connectedAt.map { Date().timeIntervalSince($0) < 3.0 } ?? true
+        if session.protocolType == .ssh,
+           launchedWithCompactPromptWrapper,
+           !hasFallenBackFromCompactPrompt,
+           !hasReceivedUserInput,
+           isEarlyStartupExit,
+           let code = exitCode,
+           code != 0 {
+            if code != 255 {
+                fallbackFromCompactPromptWrapper()
+                return
+            }
+            if let sock = controlSocketPath, let reg = registry {
+                let generation = launchGeneration
+                Task { @MainActor [weak self] in
+                    let alive = await Task.detached(priority: .utility) {
+                        reg.checkMasterAlive(socketPath: sock)
+                    }.value
+                    guard let self,
+                          generation == self.launchGeneration,
+                          !self.isManuallyClosed,
+                          !self.isRestartingProcess,
+                          !self.terminalView.process.running else {
+                        return
+                    }
+                    if alive {
+                        self.fallbackFromCompactPromptWrapper()
+                    } else {
+                        self.handleNormalProcessTermination(exitCode: exitCode)
+                    }
+                }
+                return
+            }
+        }
+
+        handleNormalProcessTermination(exitCode: exitCode)
+    }
+
+    private func fallbackFromCompactPromptWrapper() {
+        hasFallenBackFromCompactPrompt = true
+        launchedWithCompactPromptWrapper = false
+        terminalView.feed(text: "\r\n\u{1B}[33m[HarmonyTerm]\u{1B}[0m 远端环境不支持自动精简目录提示符，已自动切换为标准登录模式...\r\n")
+        launchProcess(defaultKeepAlive: defaultKeepAlive)
+    }
+
+    private func handleNormalProcessTermination(exitCode: Int32?) {
         let disposition = reconnectPolicy.handleProcessTermination(
             protocolType: session.protocolType,
             exitCode: exitCode,

@@ -30,6 +30,15 @@ final class AppState {
     }
 
     private static let collapsedGroupsDefaultsKey = "harmonyterm.sidebar.collapsedGroups.v1"
+    private static let sidebarWidthDefaultsKey = "harmonyterm.layout.sidebarWidth.v1"
+    private static let filePanelTrailingWidthDefaultsKey = "harmonyterm.layout.filePanelTrailingWidth.v1"
+    private static let filePanelBottomHeightDefaultsKey = "harmonyterm.layout.filePanelBottomHeight.v1"
+    private static let dualPaneSplitRatioDefaultsKey = "harmonyterm.layout.dualPaneSplitRatio.v1"
+
+    static let defaultSidebarWidth: CGFloat = 268
+    static let defaultFilePanelTrailingWidth: CGFloat = 360
+    static let defaultFilePanelBottomHeight: CGFloat = 250
+    static let defaultDualPaneSplitRatio: CGFloat = 0.5
 
     let sessionStore: SessionStore
     let portForwardStore: PortForwardStore
@@ -64,8 +73,30 @@ final class AppState {
     var isPresentingAboutSheet = false
     var triggerAutoUpdateCheckOnAbout = false
     var terminalFocusNonce: Int = 0
-    var isFilePanelVisible = false
+    private var isEditorFilePanelVisible = false
+    var isFilePanelVisible: Bool {
+        get {
+            if activeEditorTab != nil {
+                return isEditorFilePanelVisible
+            }
+            guard let tab = activeTab, tab.session.protocolType == .ssh else {
+                return false
+            }
+            return tab.isFilePanelVisible
+        }
+        set {
+            if activeEditorTab != nil {
+                isEditorFilePanelVisible = newValue
+            } else if let tab = activeTab, tab.session.protocolType == .ssh {
+                tab.isFilePanelVisible = newValue
+            }
+        }
+    }
     var filePanelDockEdge: FilePanelDockEdge = .trailing
+    var sidebarWidth: CGFloat = AppState.defaultSidebarWidth
+    var filePanelTrailingWidth: CGFloat = AppState.defaultFilePanelTrailingWidth
+    var filePanelBottomHeight: CGFloat = AppState.defaultFilePanelBottomHeight
+    var dualPaneSplitRatio: CGFloat = AppState.defaultDualPaneSplitRatio
     private(set) var fileManagersBySessionID: [UUID: FileManagerModel] = [:]
     private var openDualPaneWindowCounts: [UUID: Int] = [:]
     var lastErrorMessage: String?
@@ -113,6 +144,19 @@ final class AppState {
         self.isVaultUnlocked = credentialVault.isUnlocked
         if let savedCollapsed = UserDefaults.standard.stringArray(forKey: Self.collapsedGroupsDefaultsKey) {
             self.collapsedGroupNames = Set(savedCollapsed)
+        }
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.sidebarWidthDefaultsKey) != nil {
+            self.sidebarWidth = min(max(200, CGFloat(defaults.double(forKey: Self.sidebarWidthDefaultsKey))), 440)
+        }
+        if defaults.object(forKey: Self.filePanelTrailingWidthDefaultsKey) != nil {
+            self.filePanelTrailingWidth = min(max(240, CGFloat(defaults.double(forKey: Self.filePanelTrailingWidthDefaultsKey))), 780)
+        }
+        if defaults.object(forKey: Self.filePanelBottomHeightDefaultsKey) != nil {
+            self.filePanelBottomHeight = min(max(160, CGFloat(defaults.double(forKey: Self.filePanelBottomHeightDefaultsKey))), 520)
+        }
+        if defaults.object(forKey: Self.dualPaneSplitRatioDefaultsKey) != nil {
+            self.dualPaneSplitRatio = min(max(0.25, CGFloat(defaults.double(forKey: Self.dualPaneSplitRatioDefaultsKey))), 0.75)
         }
 
         loadSessions()
@@ -243,13 +287,61 @@ final class AppState {
         let sshSessionID: UUID? = activeEditorTab?.sessionID
             ?? (activeTab?.session.protocolType == .ssh ? activeTab?.session.id : nil)
         guard sshSessionID != nil else {
-            isFilePanelVisible = false
+            return
+        }
+        if isFilePanelVisible {
+            hideFilePanel()
             return
         }
         guard requestAccessToRemoteFileManager() else {
             return
         }
-        isFilePanelVisible.toggle()
+        isFilePanelVisible = true
+    }
+
+    func hideFilePanel() {
+        isFilePanelVisible = false
+        requestFocusActiveTerminal()
+    }
+
+    func updateSidebarWidth(_ width: CGFloat) {
+        let clamped = min(max(200, width), 440)
+        sidebarWidth = clamped
+        UserDefaults.standard.set(Double(clamped), forKey: Self.sidebarWidthDefaultsKey)
+    }
+
+    func resetSidebarWidth() {
+        updateSidebarWidth(Self.defaultSidebarWidth)
+    }
+
+    func updateFilePanelTrailingWidth(_ width: CGFloat) {
+        let clamped = min(max(240, width), 780)
+        filePanelTrailingWidth = clamped
+        UserDefaults.standard.set(Double(clamped), forKey: Self.filePanelTrailingWidthDefaultsKey)
+    }
+
+    func resetFilePanelTrailingWidth() {
+        updateFilePanelTrailingWidth(Self.defaultFilePanelTrailingWidth)
+    }
+
+    func updateFilePanelBottomHeight(_ height: CGFloat) {
+        let clamped = min(max(160, height), 520)
+        filePanelBottomHeight = clamped
+        UserDefaults.standard.set(Double(clamped), forKey: Self.filePanelBottomHeightDefaultsKey)
+    }
+
+    func resetFilePanelBottomHeight() {
+        updateFilePanelBottomHeight(Self.defaultFilePanelBottomHeight)
+    }
+
+    func updateDualPaneSplitRatio(_ ratio: CGFloat) {
+        let clamped = min(max(0.25, ratio), 0.75)
+        dualPaneSplitRatio = clamped
+        UserDefaults.standard.set(Double(clamped), forKey: Self.dualPaneSplitRatioDefaultsKey)
+    }
+
+    func resetDualPaneSplitRatio() {
+        updateDualPaneSplitRatio(Self.defaultDualPaneSplitRatio)
     }
 
     func handleTerminalDirectoryChanged(sessionID: UUID, directory: String?) {
@@ -448,6 +540,7 @@ final class AppState {
         guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let tab = tabs[index]
         if let survivingChild = tab.detachSplitPaneForPromotion() {
+            survivingChild.isFilePanelVisible = tab.isFilePanelVisible
             tab.terminateProcess()
             survivingChild.onAutoCloseRequested = { [weak self, weak survivingChild] in
                 guard let self, let survivingChild else { return }
@@ -526,6 +619,7 @@ final class AppState {
         if activeEditorTabID == id {
             if editorTabs.isEmpty {
                 activeEditorTabID = nil
+                isEditorFilePanelVisible = false
                 requestFocusActiveTerminal()
             } else {
                 let nextIndex = min(index, editorTabs.count - 1)
@@ -556,6 +650,12 @@ final class AppState {
             defaultKeepAlive: themeManager.settings.defaultKeepAlive,
             autoReconnectEnabled: themeManager.settings.autoReconnect
         )
+        requestFocusActiveTerminal()
+    }
+
+    func applyCompactPromptToActivePane(depth: Int) {
+        guard let pane = activeTab?.focusedPane else { return }
+        pane.applyCompactPromptToLiveShell(depth: depth)
         requestFocusActiveTerminal()
     }
 
@@ -613,7 +713,8 @@ final class AppState {
             }
         }
         let shouldReconnectFileManager = (openDualPaneWindowCounts[session.id] ?? 0) > 0
-            || (isFilePanelVisible && activeRemoteFileManager?.sessionID == session.id)
+            || tabs.contains(where: { $0.session.id == session.id && $0.isFilePanelVisible })
+            || (activeEditorTab?.sessionID == session.id && isEditorFilePanelVisible)
         fileManagersBySessionID[session.id]?.disconnectImmediately()
         activeForwardIDs = activeForwardIDs.filter { id in
             portForwardRules.first(where: { $0.id == id })?.sessionID != session.id

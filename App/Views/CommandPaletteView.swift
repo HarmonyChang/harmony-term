@@ -85,6 +85,28 @@ struct CommandPaletteView: View {
                     appState.toggleLogOnActivePane()
                 }
             )
+            if tab.focusedPane.connectionState == .connected {
+                actions.append(
+                    .action(
+                        id: "compact-prompt-trim-2",
+                        icon: "folder.badge.minus",
+                        title: "精简当前终端提示符目录（保留 2 级）",
+                        shortcut: nil
+                    ) {
+                        appState.applyCompactPromptToActivePane(depth: 2)
+                    }
+                )
+                actions.append(
+                    .action(
+                        id: "compact-prompt-reset",
+                        icon: "folder",
+                        title: "恢复当前终端完整目录提示符",
+                        shortcut: nil
+                    ) {
+                        appState.applyCompactPromptToActivePane(depth: 0)
+                    }
+                )
+            }
 
             if tab.session.protocolType == .ssh {
                 actions.append(

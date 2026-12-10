@@ -78,19 +78,22 @@ public struct SSHLaunchSpec: Equatable, Sendable {
     public let environment: [String]
     public let workingDirectory: String?
     public let controlSocketPath: String?
+    public let usedCompactPromptWrapper: Bool
 
     public init(
         executable: String,
         arguments: [String],
         environment: [String],
         workingDirectory: String?,
-        controlSocketPath: String?
+        controlSocketPath: String?,
+        usedCompactPromptWrapper: Bool = false
     ) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
         self.workingDirectory = workingDirectory
         self.controlSocketPath = controlSocketPath
+        self.usedCompactPromptWrapper = usedCompactPromptWrapper
     }
 }
 
@@ -128,6 +131,21 @@ public enum SSHCommandBuilder {
         return trimmed.rangeOfCharacter(from: forbidden) == nil
     }
 
+    public static func compactPromptRemoteCommand(depth: Int) -> String {
+        let clamped = max(1, min(depth, 5))
+        return "exec env PROMPT_DIRTRIM=\(clamped) /bin/sh -c 'exec \"${SHELL:-/bin/sh}\" -l'"
+    }
+
+    /// 供已连接终端手动触发的跨 Shell 提示符目录精简/恢复指令（带前导空格避免记录到 Shell 历史）。
+    public static func liveCompactPromptShellCommand(depth: Int) -> String {
+        if depth <= 0 {
+            return " if [ -n \"${ZSH_VERSION:-}\" ]; then eval '[[ -n \"${_HT_ORIG_PROMPT+x}\" ]] && PROMPT=\"$_HT_ORIG_PROMPT\"'; else unset PROMPT_DIRTRIM; fi\n"
+        }
+        let d = max(1, min(depth, 5))
+        let n = d + 1
+        return " if [ -n \"${ZSH_VERSION:-}\" ]; then eval '[[ -z \"${_HT_ORIG_PROMPT+x}\" ]] && _HT_ORIG_PROMPT=\"${PROMPT:-$PS1}\"; PROMPT=\"$_HT_ORIG_PROMPT\"; case \"$PROMPT\" in *\"~|\"*|*\"/|\"* ) ;; *\"%~\"* ) PROMPT=\"${PROMPT//\\%~/%(\(n)~|.../%\(d)~|%~)}\" ;; *\"%/\"* ) PROMPT=\"${PROMPT//\\%\\//%(\(n)/|.../%\(d)/|%/)}\" ;; *\"%d\"* ) PROMPT=\"${PROMPT//\\%d/%(\(n)/|.../%\(d)/|%/)}\" ;; esac'; else export PROMPT_DIRTRIM=\(d); fi\n"
+    }
+
     public static func buildLaunchSpec(
         for session: Session,
         defaultKeepAlive: KeepAliveConfig = KeepAliveConfig(),
@@ -137,9 +155,9 @@ public enum SSHCommandBuilder {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         knownHostsFilePath: String? = nil,
         askpassConfig: AskpassLaunchConfig? = nil,
-        extraArguments: [String] = []
+        extraArguments: [String] = [],
+        promptDirectoryTrimDepth: Int = 0
     ) throws -> SSHLaunchSpec {
-        let env = buildEnvironment(baseEnvironment: baseEnvironment, askpassConfig: askpassConfig)
         let homePath = homeDirectory.path
 
         switch session.protocolType {
@@ -149,15 +167,44 @@ public enum SSHCommandBuilder {
                 ?? "/bin/zsh"
             let args = session.shellArguments.isEmpty ? ["-l"] : session.shellArguments
             let workDir = expandTilde(session.workingDirectory, homePath: homePath) ?? homePath
+
+            var additionalEnv: [String: String] = [:]
+            if promptDirectoryTrimDepth > 0 {
+                let clampedDepth = max(1, min(promptDirectoryTrimDepth, 5))
+                additionalEnv["PROMPT_DIRTRIM"] = "\(clampedDepth)"
+
+                let shellName = URL(fileURLWithPath: shell).lastPathComponent.lowercased()
+                let standardZshFlags: Set<String> = ["-l", "-i", "-il", "-li", "--login", "--interactive"]
+                if shellName == "zsh",
+                   extraArguments.isEmpty,
+                   args.allSatisfy({ standardZshFlags.contains($0) }),
+                   ensureControlDirectory,
+                   let shimURL = ensureLocalZshShimDirectory(homeDirectory: homeDirectory) {
+                    if let origZdotdir = normalizedNonEmpty(baseEnvironment["ZDOTDIR"]) {
+                        additionalEnv["HARMONY_ORIG_ZDOTDIR"] = origZdotdir
+                    }
+                    additionalEnv["HARMONY_ZDOTDIR"] = shimURL.path
+                    additionalEnv["ZDOTDIR"] = shimURL.path
+                    additionalEnv["HARMONY_PROMPT_DIRTRIM"] = "\(clampedDepth)"
+                }
+            }
+
+            let env = buildEnvironment(
+                baseEnvironment: baseEnvironment,
+                askpassConfig: askpassConfig,
+                additionalEnvironment: additionalEnv
+            )
             return SSHLaunchSpec(
                 executable: shell,
                 arguments: args + extraArguments,
                 environment: env,
                 workingDirectory: workDir,
-                controlSocketPath: nil
+                controlSocketPath: nil,
+                usedCompactPromptWrapper: false
             )
 
         case .ssh:
+            let env = buildEnvironment(baseEnvironment: baseEnvironment, askpassConfig: askpassConfig)
             let built = try buildCommonSSHArguments(
                 for: session,
                 defaultKeepAlive: defaultKeepAlive,
@@ -168,16 +215,25 @@ public enum SSHCommandBuilder {
                 askpassConfig: askpassConfig
             )
             var args = built.args
-            args.append("--")
-            args.append(built.target)
-            args.append(contentsOf: extraArguments)
+            let shouldWrapCompactPrompt = promptDirectoryTrimDepth > 0 && extraArguments.isEmpty
+            if shouldWrapCompactPrompt {
+                args.append("-t")
+                args.append("--")
+                args.append(built.target)
+                args.append(compactPromptRemoteCommand(depth: promptDirectoryTrimDepth))
+            } else {
+                args.append("--")
+                args.append(built.target)
+                args.append(contentsOf: extraArguments)
+            }
 
             return SSHLaunchSpec(
                 executable: sshExecutable,
                 arguments: args,
                 environment: env,
                 workingDirectory: homePath,
-                controlSocketPath: built.controlSocket
+                controlSocketPath: built.controlSocket,
+                usedCompactPromptWrapper: shouldWrapCompactPrompt
             )
         }
     }
@@ -306,10 +362,11 @@ public enum SSHCommandBuilder {
 
     public static func buildEnvironment(
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
-        askpassConfig: AskpassLaunchConfig? = nil
+        askpassConfig: AskpassLaunchConfig? = nil,
+        additionalEnvironment: [String: String] = [:]
     ) -> [String] {
         var merged: [String: String] = [:]
-        let passthroughKeys = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "SSH_AUTH_SOCK", "TMPDIR", "LC_CTYPE"]
+        let passthroughKeys = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "SSH_AUTH_SOCK", "TMPDIR", "LC_CTYPE", "ZDOTDIR"]
         for key in passthroughKeys {
             if let value = baseEnvironment[key], !value.isEmpty {
                 merged[key] = value
@@ -330,7 +387,100 @@ public enum SSHCommandBuilder {
             merged["HARMONY_ASKPASS_TOKEN"] = askpassConfig.token
         }
 
+        for (key, value) in additionalEnvironment {
+            merged[key] = value
+        }
+
         return merged.keys.sorted().map { "\($0)=\(merged[$0]!)" }
+    }
+
+    private static func ensureLocalZshShimDirectory(homeDirectory: URL) -> URL? {
+        let shimDir = homeDirectory
+            .appendingPathComponent(".harmony-term", isDirectory: true)
+            .appendingPathComponent("shell", isDirectory: true)
+            .appendingPathComponent("zsh", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: shimDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shimDir.path)
+
+            let files: [String: String] = [
+                ".zshenv": """
+                typeset _ht_orig="${HARMONY_ORIG_ZDOTDIR:-$HOME}"
+                ZDOTDIR="$_ht_orig"
+                [[ -r "$ZDOTDIR/.zshenv" ]] && source "$ZDOTDIR/.zshenv"
+                [[ "$ZDOTDIR" == "$_ht_orig" ]] && ZDOTDIR="$HARMONY_ZDOTDIR"
+                unset _ht_orig
+                """,
+                ".zprofile": """
+                typeset _ht_orig="${HARMONY_ORIG_ZDOTDIR:-$HOME}"
+                ZDOTDIR="$_ht_orig"
+                [[ -r "$ZDOTDIR/.zprofile" ]] && source "$ZDOTDIR/.zprofile"
+                [[ "$ZDOTDIR" == "$_ht_orig" ]] && ZDOTDIR="$HARMONY_ZDOTDIR"
+                unset _ht_orig
+                """,
+                ".zshrc": """
+                typeset _ht_orig="${HARMONY_ORIG_ZDOTDIR:-$HOME}"
+                if [[ "$HISTFILE" == "$HARMONY_ZDOTDIR/.zsh_history" ]]; then
+                  HISTFILE="$_ht_orig/.zsh_history"
+                fi
+                ZDOTDIR="$_ht_orig"
+                [[ -r "$ZDOTDIR/.zshrc" ]] && source "$ZDOTDIR/.zshrc"
+                if [[ -n "${HARMONY_PROMPT_DIRTRIM:-}" && "${HARMONY_PROMPT_DIRTRIM}" -gt 0 ]] 2>/dev/null; then
+                  if ! (( $+functions[prompt_p10k_precmd] || $+functions[starship_precmd] )); then
+                    typeset _ht_d="${HARMONY_PROMPT_DIRTRIM}"
+                    typeset _ht_n=$(( _ht_d + 1 ))
+                    [[ -z "${_HT_ORIG_PROMPT+x}" ]] && _HT_ORIG_PROMPT="${PROMPT:-$PS1}"
+                    if [[ "$PROMPT" != *"~|"* && "$PROMPT" != *"/|"* ]]; then
+                      if [[ "$PROMPT" == *"%~"* ]]; then
+                        PROMPT="${PROMPT//\\%~/%(${_ht_n}~|.../%${_ht_d}~|%~)}"
+                      elif [[ "$PROMPT" == *"%/"* ]]; then
+                        PROMPT="${PROMPT//\\%\\//%(${_ht_n}/|.../%${_ht_d}/|%/)}"
+                      elif [[ "$PROMPT" == *"%d"* ]]; then
+                        PROMPT="${PROMPT//\\%d/%(${_ht_n}/|.../%${_ht_d}/|%/)}"
+                      fi
+                    fi
+                    unset _ht_d _ht_n
+                  fi
+                fi
+                if [[ -o login && "$ZDOTDIR" == "$_ht_orig" ]]; then
+                  ZDOTDIR="$HARMONY_ZDOTDIR"
+                else
+                  if [[ "$ZDOTDIR" == "$_ht_orig" && -z "${HARMONY_ORIG_ZDOTDIR:-}" ]]; then
+                    unset ZDOTDIR
+                  fi
+                  unset HARMONY_ZDOTDIR HARMONY_ORIG_ZDOTDIR
+                fi
+                unset _ht_orig
+                """,
+                ".zlogin": """
+                typeset _ht_orig="${HARMONY_ORIG_ZDOTDIR:-$HOME}"
+                if [[ -n "${HARMONY_ORIG_ZDOTDIR:-}" ]]; then
+                  ZDOTDIR="$HARMONY_ORIG_ZDOTDIR"
+                else
+                  unset ZDOTDIR
+                fi
+                [[ -r "$_ht_orig/.zlogin" ]] && source "$_ht_orig/.zlogin"
+                unset HARMONY_ZDOTDIR HARMONY_ORIG_ZDOTDIR _ht_orig
+                """,
+            ]
+
+            for (filename, content) in files {
+                let fileURL = shimDir.appendingPathComponent(filename, isDirectory: false)
+                let normalizedContent = content + "\n"
+                if let existing = try? String(contentsOf: fileURL, encoding: .utf8), existing == normalizedContent {
+                    continue
+                }
+                try normalizedContent.write(to: fileURL, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            }
+            return shimDir
+        } catch {
+            return nil
+        }
     }
 
     public static func expandTilde(_ path: String?, homePath: String) -> String? {

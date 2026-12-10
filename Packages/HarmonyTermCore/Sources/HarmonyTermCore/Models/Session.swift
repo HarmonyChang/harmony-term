@@ -103,6 +103,8 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
 
     /// 为 nil 时继承全局默认保活配置。
     public var keepAlive: KeepAliveConfig?
+    /// 为 nil 时跟随全局终端目录精简设置；0 为关闭；1~3 为保留目录级数。
+    public var promptDirectoryTrimDepth: Int?
     public var isFavorite: Bool
     public var notes: String?
     public var importSource: String?
@@ -126,6 +128,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         shellArguments: [String] = ["-l"],
         workingDirectory: String? = nil,
         keepAlive: KeepAliveConfig? = nil,
+        promptDirectoryTrimDepth: Int? = nil,
         isFavorite: Bool = false,
         notes: String? = nil,
         importSource: String? = nil,
@@ -148,6 +151,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         self.shellArguments = shellArguments
         self.workingDirectory = workingDirectory
         self.keepAlive = keepAlive
+        self.promptDirectoryTrimDepth = promptDirectoryTrimDepth
         self.isFavorite = isFavorite
         self.notes = notes
         self.importSource = importSource
@@ -172,6 +176,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         case shellArguments
         case workingDirectory
         case keepAlive
+        case promptDirectoryTrimDepth
         case isFavorite
         case notes
         case importSource
@@ -197,6 +202,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         self.shellArguments = try c.decodeIfPresent([String].self, forKey: .shellArguments) ?? ["-l"]
         self.workingDirectory = try c.decodeIfPresent(String.self, forKey: .workingDirectory)
         self.keepAlive = try c.decodeIfPresent(KeepAliveConfig.self, forKey: .keepAlive)
+        self.promptDirectoryTrimDepth = try c.decodeIfPresent(Int.self, forKey: .promptDirectoryTrimDepth)
         self.isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes)
         self.importSource = try c.decodeIfPresent(String.self, forKey: .importSource)
@@ -223,6 +229,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
             || hostKeyPolicy != other.hostKeyPolicy
             || proxyJump != other.proxyJump
             || keepAlive != other.keepAlive
+            || promptDirectoryTrimDepth != other.promptDirectoryTrimDepth
             || shellPath != other.shellPath
             || shellArguments != other.shellArguments
             || workingDirectory != other.workingDirectory

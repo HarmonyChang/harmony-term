@@ -87,6 +87,41 @@ public enum AutoLockOption: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 终端提示符深目录精简层级（0 表示关闭）。
+public enum PromptDirectoryTrimOption: Int, CaseIterable, Codable, Identifiable, Sendable {
+    case off = 0
+    case keep1 = 1
+    case keep2 = 2
+    case keep3 = 3
+
+    public var id: Int { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "关闭（完整目录）"
+        case .keep1: return "保留 1 级（.../当前目录）"
+        case .keep2: return "保留 2 级（.../上级/当前，推荐）"
+        case .keep3: return "保留 3 级（.../上上级/上级/当前）"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .off: return "完整目录"
+        case .keep1: return "1 级"
+        case .keep2: return "2 级"
+        case .keep3: return "3 级"
+        }
+    }
+
+    public static func normalized(depth: Int) -> PromptDirectoryTrimOption {
+        if depth <= 0 { return .off }
+        if depth == 1 { return .keep1 }
+        if depth == 2 { return .keep2 }
+        return .keep3
+    }
+}
+
 /// 软件与终端字体设置。
 public struct FontSettings: Codable, Equatable, Sendable {
     /// nil 表示系统默认字体（SF Pro / 苹方）。
@@ -122,10 +157,16 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoLockMinutes: Int
     public var editorCreateBackupOnSave: Bool
     public var touchIDUnlockEnabled: Bool
+    public var promptDirectoryTrimDepth: Int
 
     public var autoLockOption: AutoLockOption {
         get { AutoLockOption.normalized(minutes: autoLockMinutes) }
         set { autoLockMinutes = newValue.rawValue }
+    }
+
+    public var promptDirectoryTrimOption: PromptDirectoryTrimOption {
+        get { PromptDirectoryTrimOption.normalized(depth: promptDirectoryTrimDepth) }
+        set { promptDirectoryTrimDepth = newValue.rawValue }
     }
 
     public init(
@@ -136,7 +177,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoReconnect: Bool = true,
         autoLockMinutes: Int = 5,
         editorCreateBackupOnSave: Bool = false,
-        touchIDUnlockEnabled: Bool = false
+        touchIDUnlockEnabled: Bool = false,
+        promptDirectoryTrimDepth: Int = PromptDirectoryTrimOption.keep2.rawValue
     ) {
         self.theme = theme
         self.appearance = appearance
@@ -146,6 +188,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoLockMinutes = autoLockMinutes
         self.editorCreateBackupOnSave = editorCreateBackupOnSave
         self.touchIDUnlockEnabled = touchIDUnlockEnabled
+        self.promptDirectoryTrimDepth = promptDirectoryTrimDepth
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -157,6 +200,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case autoLockMinutes
         case editorCreateBackupOnSave
         case touchIDUnlockEnabled
+        case promptDirectoryTrimDepth
     }
 
     public init(from decoder: Decoder) throws {
@@ -169,6 +213,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoLockMinutes = try container.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 5
         self.editorCreateBackupOnSave = try container.decodeIfPresent(Bool.self, forKey: .editorCreateBackupOnSave) ?? false
         self.touchIDUnlockEnabled = try container.decodeIfPresent(Bool.self, forKey: .touchIDUnlockEnabled) ?? false
+        self.promptDirectoryTrimDepth = try container.decodeIfPresent(Int.self, forKey: .promptDirectoryTrimDepth)
+            ?? PromptDirectoryTrimOption.keep2.rawValue
     }
 }
 

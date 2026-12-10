@@ -21,6 +21,8 @@ struct FilePanelView: View {
     @State private var renamingEntry: SFTPDirectoryEntry?
     @State private var chmodEntry: SFTPDirectoryEntry?
     @State private var entriesPendingDelete: [SFTPDirectoryEntry] = []
+    @State private var pendingUploadURLs: [URL]?
+    @State private var columnState = FileListColumnState()
 
     var body: some View {
         let p = themeManager.palette
@@ -68,7 +70,7 @@ struct FilePanelView: View {
             Task {
                 let urls = await DropURLDecoder.extractFileURLs(from: providers)
                 if !urls.isEmpty {
-                    await model.uploadURLs(urls)
+                    pendingUploadURLs = urls
                 }
             }
             return true
@@ -91,11 +93,20 @@ struct FilePanelView: View {
             RemoteNamePromptSheet(
                 title: "重命名",
                 message: "输入 \(entry.name) 的新名称：",
-                confirmLabel: "重命名",
+                confirmLabel: "确定",
                 inputText: entry.name,
-                themeManager: themeManager
+                themeManager: themeManager,
+                confirmationProvider: { newName in
+                    RemoteNamePromptSheet.ConfirmationSpec.remoteRename(
+                        entry: entry,
+                        newName: newName,
+                        existingEntries: model.remoteEntries
+                    )
+                }
             ) { newName in
-                Task { await model.renameRemote(entry: entry, newName: newName) }
+                if newName != entry.name {
+                    Task { await model.renameRemote(entry: entry, newName: newName) }
+                }
             }
         }
         .sheet(item: $chmodEntry) { entry in
@@ -124,7 +135,25 @@ struct FilePanelView: View {
                 entriesPendingDelete = []
             }
         } message: {
-            Text("目录将递归删除（符号链接仅移除链接本身，不会误删外部目录内容）。此操作不可撤销。")
+            Text(deleteConfirmationMessage)
+        }
+        .alert(
+            "确认上传到远端目录？",
+            isPresented: Binding(
+                get: { !(pendingUploadURLs ?? []).isEmpty },
+                set: { if !$0 { pendingUploadURLs = nil } }
+            ),
+            presenting: pendingUploadURLs
+        ) { urls in
+            Button("取消", role: .cancel) {
+                pendingUploadURLs = nil
+            }
+            Button("确认上传") {
+                pendingUploadURLs = nil
+                Task { await model.uploadURLs(urls) }
+            }
+        } message: { urls in
+            Text(uploadConfirmationMessage(for: urls))
         }
     }
 
@@ -133,6 +162,37 @@ struct FilePanelView: View {
             return "确认删除「\(first.name)」？"
         }
         return "确认删除选中的 \(entriesPendingDelete.count) 个项目？"
+    }
+
+    private var deleteConfirmationMessage: String {
+        let names = FileManagerModel.summarizeItemNames(entriesPendingDelete.map(\.name))
+        var lines = [
+            "将删除：\(names)",
+            "所在目录：\(model.remoteCurrentPath)",
+            "目录将递归删除（符号链接仅移除链接本身，不会误删外部目录内容）。此操作不可撤销。",
+        ]
+        if entriesPendingDelete.contains(where: { FileManagerModel.isSensitiveRemotePath($0.path) })
+            || FileManagerModel.isSensitiveRemotePath(model.remoteCurrentPath) {
+            lines.append("警告：目标涉及系统敏感目录，请务必再次确认。")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func uploadConfirmationMessage(for urls: [URL]) -> String {
+        let names = FileManagerModel.summarizeItemNames(urls.map(\.lastPathComponent))
+        var lines = [
+            "待上传：\(names)（共 \(urls.count) 项）",
+            "目标远端目录：\(model.remoteCurrentPath)",
+        ]
+        let existingNames = Set(model.remoteEntries.map(\.name))
+        let conflicts = urls.map(\.lastPathComponent).filter { existingNames.contains($0) }
+        if !conflicts.isEmpty {
+            lines.append("提示：目标目录已存在同名项目（\(FileManagerModel.summarizeItemNames(conflicts))），将按当前冲突策略「\(model.conflictPolicy.displayName)」处理。")
+        }
+        if FileManagerModel.isSensitiveRemotePath(model.remoteCurrentPath) {
+            lines.append("注意：目标位于系统敏感目录，请确认写入权限与影响。")
+        }
+        return lines.joined(separator: "\n")
     }
 
     @ViewBuilder
@@ -164,12 +224,12 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help("跟随终端当前目录（OSC 7）")
+            .quickTooltip("跟随终端当前目录（OSC 7）")
 
             Button {
                 let urls = FilePickerHelper.pickUploadURLs()
                 guard !urls.isEmpty else { return }
-                Task { await model.uploadURLs(urls) }
+                pendingUploadURLs = urls
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 12))
@@ -178,7 +238,7 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help("上传文件或文件夹...")
+            .quickTooltip("上传本地文件或文件夹...")
 
             Button {
                 isPresentingMkdir = true
@@ -190,7 +250,7 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help("新建远端目录")
+            .quickTooltip("新建远端目录")
 
             Button {
                 Task { await model.refreshRemote() }
@@ -202,7 +262,19 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help("刷新")
+            .quickTooltip("刷新远端目录")
+
+            Button {
+                columnState.forceShowAllColumns.toggle()
+            } label: {
+                Image(systemName: columnState.forceShowAllColumns ? "tablecells.fill" : "tablecells")
+                    .font(.system(size: 12))
+                    .foregroundStyle(columnState.forceShowAllColumns ? p.accent.swiftUIColor : p.text2.swiftUIColor)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
+            .quickTooltip(columnState.forceShowAllColumns ? "恢复按宽度自动隐藏列" : "展开全部文件信息列")
 
             Button {
                 dockEdge = dockEdge == .trailing ? .bottom : .trailing
@@ -214,7 +286,7 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help(dockEdge == .trailing ? "切换到底部停靠" : "切换到右侧停靠")
+            .quickTooltip(dockEdge == .trailing ? "切换到底部停靠" : "切换到右侧停靠")
 
             Button {
                 onOpenDualPane()
@@ -226,7 +298,7 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help("弹出双栏独立窗口")
+            .quickTooltip("弹出独立双栏文件窗口")
 
             Button {
                 onClose()
@@ -238,35 +310,25 @@ struct FilePanelView: View {
             }
             .buttonStyle(.plain)
             .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .help("关闭文件面板 (⌘⇧F)")
+            .quickTooltip("关闭文件面板 (⌘⇧F)")
         }
     }
 
     @ViewBuilder
     private func breadcrumbsAndFilterBar(palette p: ThemePalette) -> some View {
         VStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    let crumbs = SFTPPath.breadcrumbs(for: model.remoteCurrentPath)
-                    ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
-                        if index > 0 {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9))
-                                .foregroundStyle(p.muted.swiftUIColor)
-                        }
-                        Button(crumb.name) {
-                            Task { await model.navigateRemote(to: crumb.path) }
-                        }
-                        .buttonStyle(.plain)
-                        .font(themeManager.uiFont(sizeOffset: -1, weight: crumb.path == model.remoteCurrentPath ? .semibold : .regular))
-                        .foregroundStyle(crumb.path == model.remoteCurrentPath ? p.accent.swiftUIColor : p.text2.swiftUIColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 5)
-                        .background(p.field.swiftUIColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
+            DirectoryPathBarView(
+                currentPath: model.remoteCurrentPath,
+                placeholder: "输入远端目录路径后回车（支持 ~ 与相对路径）",
+                breadcrumbs: SFTPPath.breadcrumbs(for: model.remoteCurrentPath),
+                themeManager: themeManager,
+                onNavigate: { target in
+                    Task { await model.navigateRemote(to: target) }
+                },
+                onCopyPath: { path in
+                    FileManagerModel.copyToPasteboard(path)
                 }
-            }
+            )
 
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
@@ -328,45 +390,89 @@ struct FilePanelView: View {
 
     @ViewBuilder
     private func remoteListView(palette p: ThemePalette) -> some View {
-        ScrollView {
-            LazyVStack(spacing: 2) {
-                if model.remoteCurrentPath != "/" {
-                    Button {
-                        Task { await model.navigateRemoteUp() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.turn.up.left")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.accent2.swiftUIColor)
-                                .frame(width: 16)
-                            Text("..")
-                                .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                            Spacer()
-                            Text("返回上级")
-                                .font(themeManager.uiFont(sizeOffset: -2))
-                                .foregroundStyle(p.muted.swiftUIColor)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.75), cornerRadius: 6)
-                }
+        GeometryReader { listGeo in
+            let availableWidth = max(210, listGeo.size.width)
+            let visible = columnState.visibleColumns(for: availableWidth)
+            let rowWidth = columnState.rowContentWidth(availableWidth: availableWidth, visible: visible)
+            let nameWidth = columnState.nameColumnWidth(rowWidth: rowWidth, visible: visible)
 
-                ForEach(model.filteredRemoteEntries) { entry in
-                    remoteRow(entry: entry, palette: p)
+            ScrollView(.horizontal, showsIndicators: rowWidth > availableWidth + 1) {
+                VStack(spacing: 0) {
+                    FileColumnHeaderBar(
+                        columnState: $columnState,
+                        sortField: $model.remoteSortField,
+                        sortAscending: $model.remoteSortAscending,
+                        nameWidth: nameWidth,
+                        visible: visible,
+                        themeManager: themeManager
+                    )
+
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 2) {
+                            if model.remoteCurrentPath != "/" {
+                                Button {
+                                    Task { await model.navigateRemoteUp() }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "arrow.turn.up.left")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p.accent2.swiftUIColor)
+                                            .frame(width: 16)
+                                        Text("..")
+                                            .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
+                                            .foregroundStyle(p.text2.swiftUIColor)
+                                        Spacer()
+                                        Text("返回上级")
+                                            .font(themeManager.uiFont(sizeOffset: -2))
+                                            .foregroundStyle(p.muted.swiftUIColor)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.75), cornerRadius: 6)
+                            }
+
+                            ForEach(model.filteredRemoteEntries) { entry in
+                                remoteRow(entry: entry, nameWidth: nameWidth, visible: visible, palette: p)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contextMenu {
+                        Button("复制当前目录路径") {
+                            FileManagerModel.copyToPasteboard(model.remoteCurrentPath)
+                        }
+                        Button("新建远端目录...") {
+                            isPresentingMkdir = true
+                        }
+                        Button("刷新") {
+                            Task { await model.refreshRemote() }
+                        }
+                    }
                 }
+                .frame(width: rowWidth, height: listGeo.size.height)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.bg.swiftUIColor.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     @ViewBuilder
-    private func remoteRow(entry: SFTPDirectoryEntry, palette p: ThemePalette) -> some View {
+    private func remoteRow(
+        entry: SFTPDirectoryEntry,
+        nameWidth: CGFloat,
+        visible: FileVisibleColumns,
+        palette p: ThemePalette
+    ) -> some View {
         let isSelected = model.selectedRemotePaths.contains(entry.path)
+        let hasMetadata = visible.showSize || visible.showPermissions || visible.showOwner || visible.showModified
+        let permissionsText = visible.useSymbolicPermissions
+            ? entry.attributes.permissionsSymbolicString
+            : entry.attributes.permissionsOctalString
 
         HStack(spacing: 8) {
             Image(systemName: iconName(for: entry))
@@ -379,6 +485,7 @@ struct FilePanelView: View {
                     .font(themeManager.uiFont(sizeOffset: -1))
                     .foregroundStyle(p.text.swiftUIColor)
                     .lineLimit(1)
+                    .truncationMode(.middle)
 
                 if let target = entry.symlinkTarget {
                     Text("→ \(target)")
@@ -387,18 +494,20 @@ struct FilePanelView: View {
                         .lineLimit(1)
                 }
             }
+            .frame(width: nameWidth, alignment: .leading)
 
-            Spacer(minLength: 4)
-
-            if !entry.isDirectory {
-                Text(FileManagerModel.formatByteCount(entry.fileSize))
-                    .font(themeManager.uiFont(sizeOffset: -2))
-                    .foregroundStyle(p.text2.swiftUIColor)
+            if hasMetadata {
+                FileRowMetadataView(
+                    isDirectory: entry.isDirectory,
+                    sizeText: FileManagerModel.formatByteCount(entry.fileSize),
+                    permissionsText: permissionsText,
+                    ownerText: entry.ownerGroupDisplay,
+                    modifiedText: FileManagerModel.formatDate(entry.attributes.modificationDate),
+                    columnState: columnState,
+                    visible: visible,
+                    themeManager: themeManager
+                )
             }
-
-            Text(entry.attributes.permissionsOctalString)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(p.muted.swiftUIColor)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -408,6 +517,7 @@ struct FilePanelView: View {
             hoverFill: p.elev.swiftUIColor.opacity(0.7),
             cornerRadius: 6
         )
+        .help("\(entry.name)\n路径：\(entry.path)\n大小：\(entry.isDirectory ? "目录" : FileManagerModel.formatByteCount(entry.fileSize))\n权限：\(entry.attributes.permissionsSymbolicString) (\(entry.attributes.permissionsOctalString))\n所属用户：\(entry.ownerGroupDisplay)\n修改时间：\(FileManagerModel.formatDate(entry.attributes.modificationDate))")
         .onTapGesture(count: 2) {
             if entry.isDirectory {
                 Task { await model.navigateRemote(to: entry.path) }
@@ -454,9 +564,11 @@ struct FilePanelView: View {
             Button("修改权限 (chmod)...") {
                 chmodEntry = entry
             }
-            Button("复制路径") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(entry.path, forType: .string)
+            Button(entry.isDirectory ? "复制目录路径" : "复制文件路径") {
+                FileManagerModel.copyToPasteboard(entry.path)
+            }
+            Button("复制当前所在目录") {
+                FileManagerModel.copyToPasteboard(model.remoteCurrentPath)
             }
             Divider()
             Button(batchTargets.count > 1 ? "删除选中的 \(batchTargets.count) 项..." : "删除...", role: .destructive) {

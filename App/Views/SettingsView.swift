@@ -115,6 +115,8 @@ private struct TerminalSettingsTab: View {
     }()
 
     var body: some View {
+        let p = themeManager.palette
+
         Form {
             Section("终端与编辑器字体") {
                 Picker("等宽字体", selection: terminalFontBinding) {
@@ -139,6 +141,19 @@ private struct TerminalSettingsTab: View {
                         .frame(width: 200)
                         .pointingHandCursor()
                 }
+            }
+
+            Section("提示符目录精简") {
+                Picker("深目录精简层级", selection: $themeManager.settings.promptDirectoryTrimOption) {
+                    ForEach(PromptDirectoryTrimOption.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                .pointingHandCursor()
+
+                Text("新建或重连终端时自动生效（远端 Bash 使用原生 PROMPT_DIRTRIM，本地 Zsh 自动精简），不会向正在运行的终端自动发送命令。若遇到受限堡垒机或网络设备，会自动回退为标准登录；也可在单个会话中单独关闭，或在终端底部状态栏立即应用到当前窗口。")
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.muted.swiftUIColor)
             }
 
             Section("远程编辑器") {
