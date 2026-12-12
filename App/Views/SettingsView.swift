@@ -2,40 +2,53 @@ import AppKit
 import HarmonyTermCore
 import SwiftUI
 
-/// 设置窗口（5 个标签页：外观、终端、连接、安全、关于与更新）。
+/// 设置窗口（5 个标签页：外观、终端、连接、安全、关于与更新；锁屏期间同步锁定以防绕过）。
 struct SettingsView: View {
     @Bindable var appState: AppState
     @Bindable var themeManager: ThemeManager
+    @State private var lockScreenModalMode: UnlockSheetMode?
 
     var body: some View {
-        TabView {
-            AppearanceSettingsTab(themeManager: themeManager)
-                .tabItem {
-                    Label("外观", systemImage: "paintpalette")
-                }
+        ZStack {
+            TabView {
+                AppearanceSettingsTab(themeManager: themeManager)
+                    .tabItem {
+                        Label("外观", systemImage: "paintpalette")
+                    }
 
-            TerminalSettingsTab(themeManager: themeManager)
-                .tabItem {
-                    Label("终端", systemImage: "terminal")
-                }
+                TerminalSettingsTab(themeManager: themeManager)
+                    .tabItem {
+                        Label("终端", systemImage: "terminal")
+                    }
 
-            ConnectionSettingsTab(themeManager: themeManager)
-                .tabItem {
-                    Label("连接", systemImage: "network")
-                }
+                ConnectionSettingsTab(themeManager: themeManager)
+                    .tabItem {
+                        Label("连接", systemImage: "network")
+                    }
 
-            SecuritySettingsTab(appState: appState, themeManager: themeManager)
-                .tabItem {
-                    Label("安全", systemImage: "lock.shield")
-                }
+                SecuritySettingsTab(appState: appState, themeManager: themeManager)
+                    .tabItem {
+                        Label("安全", systemImage: "lock.shield")
+                    }
 
-            AboutUpdateView(themeManager: themeManager, appState: appState, showCloseButton: false)
-                .tabItem {
-                    Label("关于与更新", systemImage: "info.circle")
+                AboutUpdateView(themeManager: themeManager, appState: appState, showCloseButton: false)
+                    .tabItem {
+                        Label("关于与更新", systemImage: "info.circle")
+                    }
+            }
+            .disabled(appState.isScreenLocked)
+
+            if appState.isScreenLocked {
+                LockScreenOverlayView(appState: appState, themeManager: themeManager) {
+                    lockScreenModalMode = .recover
                 }
+            }
         }
         .frame(width: 620, height: 530)
         .preferredColorScheme(themeManager.preferredColorScheme)
+        .sheet(item: $lockScreenModalMode) { mode in
+            MasterPasswordSheetView(mode: mode, appState: appState, themeManager: themeManager)
+        }
     }
 }
 
@@ -151,7 +164,7 @@ private struct TerminalSettingsTab: View {
                 }
                 .pointingHandCursor()
 
-                Text("新建或重连终端时自动生效（远端 Bash 使用原生 PROMPT_DIRTRIM，本地 Zsh 自动精简），不会向正在运行的终端自动发送命令。若遇到受限堡垒机或网络设备，会自动回退为标准登录；也可在单个会话中单独关闭，或在终端底部状态栏立即应用到当前窗口。")
+                Text("新建或重连终端时自动生效（远端 Bash 使用原生 PROMPT_DIRTRIM 并保留服务器 MOTD 欢迎与更新信息，本地 Zsh 自动精简），不会向正在运行的终端自动发送命令。若遇到受限堡垒机或网络设备，会自动回退为标准登录；也可在单个会话中单独关闭，或在终端底部状态栏立即应用到当前窗口。")
                     .font(themeManager.uiFont(sizeOffset: -2))
                     .foregroundStyle(p.muted.swiftUIColor)
             }
@@ -230,7 +243,9 @@ private struct SecuritySettingsTab: View {
     @Bindable var appState: AppState
     @Bindable var themeManager: ThemeManager
     @State private var localModalMode: UnlockSheetMode?
-    @State private var isConfirmingReset = false
+    @State private var isPresentingSecureReset = false
+    @State private var isPresentingRestoreBackup = false
+    @State private var isDangerZoneExpanded = false
 
     var body: some View {
         let p = themeManager.palette
@@ -268,14 +283,38 @@ private struct SecuritySettingsTab: View {
                             .buttonStyle(.borderedProminent)
                             .pointingHandCursor()
                         }
-
                         Spacer()
+                    }
+                }
+            }
 
-                        Button("重置凭据保险库...", role: .destructive) {
-                            isConfirmingReset = true
+            if appState.isVaultInitialized {
+                Section("恢复密钥（忘密码无损找回）") {
+                    HStack {
+                        Text("配置状态")
+                        Spacer()
+                        Text(appState.hasRecoveryKey ? "已配置（可无损重设主密码）" : "未配置（建议立即生成）")
+                            .foregroundStyle(appState.hasRecoveryKey ? p.success.swiftUIColor : p.warning.swiftUIColor)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button(appState.hasRecoveryKey ? "重新生成恢复密钥..." : "立即生成恢复密钥...") {
+                            localModalMode = .generateRecoveryKey
                         }
                         .pointingHandCursor()
+
+                        if !appState.isVaultUnlocked && appState.hasRecoveryKey {
+                            Button("使用恢复密钥重设主密码...") {
+                                localModalMode = .recover
+                            }
+                            .buttonStyle(.bordered)
+                            .pointingHandCursor()
+                        }
                     }
+
+                    Text("恢复密钥使用独立的双层密钥槽位保护；忘记主密码时可通过恢复密钥无损重设新主密码，全部已保存密码与私钥口令均完整保留。")
+                        .font(themeManager.uiFont(sizeOffset: -2))
+                        .foregroundStyle(p.muted.swiftUIColor)
                 }
             }
 
@@ -315,18 +354,43 @@ private struct SecuritySettingsTab: View {
                 .font(themeManager.uiFont(sizeOffset: -2))
                 .foregroundStyle(p.muted.swiftUIColor)
             }
+
+            Section("高级与备份") {
+                DisclosureGroup("危险操作与加密备份", isExpanded: $isDangerZoneExpanded) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("重置前需验证当前主密码或 macOS 系统身份，并会强制断开全部终端/编辑器/SFTP 连接、自动保留原密文备份（.bak）。")
+                            .font(themeManager.uiFont(sizeOffset: -2))
+                            .foregroundStyle(p.muted.swiftUIColor)
+
+                        HStack(spacing: 10) {
+                            Button("从加密备份恢复...") {
+                                isPresentingRestoreBackup = true
+                            }
+                            .pointingHandCursor()
+
+                            Spacer()
+
+                            if appState.isVaultInitialized {
+                                Button("重置凭据保险库...", role: .destructive) {
+                                    isPresentingSecureReset = true
+                                }
+                                .pointingHandCursor()
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+            }
         }
         .formStyle(.grouped)
         .sheet(item: $localModalMode) { mode in
             MasterPasswordSheetView(mode: mode, appState: appState, themeManager: themeManager)
         }
-        .alert("确定重置凭据保险库？", isPresented: $isConfirmingReset) {
-            Button("取消", role: .cancel) {}
-            Button("重置凭据保险库", role: .destructive) {
-                appState.resetVault()
-            }
-        } message: {
-            Text("重置将清空保险库中已保存的登录密码和私钥口令，不会删除磁盘上的私钥文件（如 ~/.ssh/），也会保留你的会话列表与配置。此操作无法撤销。")
+        .sheet(isPresented: $isPresentingSecureReset) {
+            VaultResetSheetView(appState: appState, themeManager: themeManager)
+        }
+        .sheet(isPresented: $isPresentingRestoreBackup) {
+            VaultRestoreBackupSheetView(appState: appState, themeManager: themeManager)
         }
     }
 

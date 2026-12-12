@@ -346,9 +346,9 @@ private struct SidebarGroupHeader: View {
         Button(action: onToggle) {
             HStack(spacing: 6) {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(p.muted.swiftUIColor)
-                    .frame(width: 12)
+                    .frame(width: 14, height: 14)
 
                 Text(groupName)
                     .font(themeManager.uiFont(sizeOffset: -2, weight: .semibold))
@@ -365,7 +365,9 @@ private struct SidebarGroupHeader: View {
                     .background(p.field.swiftUIColor.opacity(0.8), in: Capsule())
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
         .focusable(false)

@@ -105,6 +105,9 @@ final class AppState {
 
     var isVaultInitialized: Bool
     var isVaultUnlocked: Bool
+    var hasRecoveryKey: Bool
+    var savedCredentialCount: Int = 0
+    var lastVaultBackupURL: URL?
     var isScreenLocked: Bool = false
     var unlockSheetMode: UnlockSheetMode?
     var pendingSessionAfterUnlock: Session?
@@ -142,6 +145,8 @@ final class AppState {
         self.themeManager = themeManager
         self.isVaultInitialized = credentialVault.vaultExists
         self.isVaultUnlocked = credentialVault.isUnlocked
+        self.hasRecoveryKey = credentialVault.hasRecoveryKey
+        self.savedCredentialCount = credentialVault.savedCredentialCount
         if let savedCollapsed = UserDefaults.standard.stringArray(forKey: Self.collapsedGroupsDefaultsKey) {
             self.collapsedGroupNames = Set(savedCollapsed)
         }
@@ -674,6 +679,7 @@ final class AppState {
         if shouldModifyCredentials, credentialVault.isUnlocked {
             do {
                 try credentialVault.setCredentials(credentials, for: updated.id)
+                refreshVaultStatus()
             } catch {
                 lastErrorMessage = "保存会话凭据失败：\(error.localizedDescription)"
             }
@@ -764,6 +770,7 @@ final class AppState {
         persistSessions()
         if credentialVault.isUnlocked {
             try? credentialVault.setCredentials(nil, for: id)
+            refreshVaultStatus()
         }
 
         let removedRules = portForwardRules.filter { $0.sessionID == id }
@@ -824,6 +831,7 @@ final class AppState {
         if credentialVault.isUnlocked {
             do {
                 try credentialVault.copyCredentials(from: session.id, to: copy.id)
+                refreshVaultStatus()
             } catch {
                 lastErrorMessage = "会话已复制，但复制已保存凭据失败：\(error.localizedDescription)"
             }
@@ -1003,10 +1011,11 @@ final class AppState {
             && (sealedSessionSecret?.isValid == true)
     }
 
-    func setupMasterPassword(_ password: String) throws {
+    func setupMasterPassword(_ password: String) throws -> String {
         clearTouchIDSecret()
-        try credentialVault.setupMasterPassword(password)
-        handleUnlockSuccess()
+        let recoveryKey = try credentialVault.setupMasterPassword(password)
+        handleUnlockSuccess(clearUnlockSheetMode: false)
+        return recoveryKey
     }
 
     func unlockVault(masterPassword: String) throws {
@@ -1032,6 +1041,30 @@ final class AppState {
         clearTouchIDSecret()
         try credentialVault.changeMasterPassword(current: current, new: new)
         lastUserActivityAt = Date()
+        refreshVaultStatus()
+    }
+
+    func generateRecoveryKey(currentMasterPassword: String) throws -> String {
+        let key = try credentialVault.generateRecoveryKey(currentMasterPassword: currentMasterPassword)
+        lastUserActivityAt = Date()
+        refreshVaultStatus()
+        return key
+    }
+
+    func recoverMasterPassword(recoveryKey: String, newMasterPassword: String) throws -> String {
+        clearTouchIDSecret()
+        let nextRecoveryKey = try credentialVault.recoverMasterPassword(
+            recoveryKey: recoveryKey,
+            newMasterPassword: newMasterPassword
+        )
+        handleUnlockSuccess(clearUnlockSheetMode: false)
+        return nextRecoveryKey
+    }
+
+    func restoreVaultFromBackup(backupURL: URL, masterPassword: String) throws {
+        clearTouchIDSecret()
+        try credentialVault.restoreVaultFromBackup(backupURL: backupURL, masterPassword: masterPassword)
+        handleUnlockSuccess()
     }
 
     func clearTouchIDSecret() {
@@ -1047,27 +1080,72 @@ final class AppState {
             clearTouchIDSecret()
         }
         credentialVault.lock()
-        isVaultUnlocked = false
-        isVaultInitialized = credentialVault.vaultExists
+        refreshVaultStatus()
         if isVaultInitialized {
             isScreenLocked = true
         }
     }
 
-    func resetVault() {
-        clearTouchIDSecret()
+    /// 强鉴权并安全重置保险库：验证主密码或 macOS 系统身份，先强制断开所有终端/编辑器/SFTP/Socket 防绕过，再自动加密归档旧文件后清除。
+    func resetVaultSecurely(currentMasterPassword: String?, requireSystemAuth: Bool) async throws -> URL? {
+        if isVaultUnlocked && !requireSystemAuth {
+            try credentialVault.verifyMasterPassword(currentMasterPassword ?? "")
+        } else {
+            let authenticated = try await BiometricUnlockService.authenticateDeviceOwner(
+                reason: "验证 macOS 账户身份以安全重置 HarmonyTerm 凭据保险库"
+            )
+            guard authenticated else {
+                throw BiometricUnlockError.failed("macOS 系统身份验证未通过")
+            }
+        }
+
+        for pending in pendingPrompts {
+            pending.completion(AskpassInteractiveAnswer(approved: false))
+        }
+        pendingPrompts.removeAll()
         pendingSavesByToken.removeAll()
+        promptGenerationByToken.removeAll()
         pendingSessionAfterUnlock = nil
         pendingDuplicateSessionAfterUnlock = nil
-        do {
-            try credentialVault.resetVault()
-        } catch {
-            lastErrorMessage = "重置保险库失败：\(error.localizedDescription)"
+        activeForwardIDs.removeAll()
+        isPresentingCommandPalette = false
+
+        for fm in fileManagersBySessionID.values {
+            fm.disconnectImmediately()
         }
-        isVaultInitialized = false
-        isVaultUnlocked = false
+        fileManagersBySessionID.removeAll()
+
+        for window in NSApplication.shared.windows where window.title.hasPrefix("文件管理") {
+            window.close()
+        }
+        openDualPaneWindowCounts.removeAll()
+
+        editorTabs.removeAll()
+        activeEditorTabID = nil
+        editorTabPendingClose = nil
+        isEditorFilePanelVisible = false
+
+        for tab in tabs {
+            tab.terminateProcess()
+        }
+        tabs.removeAll()
+        activeTabID = nil
+        terminalTabPendingClose = nil
+        terminalTabPendingRename = nil
+
+        let reg = controlMasterRegistry
+        await Task.detached(priority: .userInitiated) {
+            reg.closeAllMasters()
+        }.value
+        updateAppNapAssertion()
+
+        clearTouchIDSecret()
+        let backupURL = try credentialVault.resetVaultWithBackup()
+        lastVaultBackupURL = backupURL
         isScreenLocked = false
         unlockSheetMode = nil
+        refreshVaultStatus()
+        return backupURL
     }
 
     func cancelPendingUnlock() {
@@ -1081,11 +1159,19 @@ final class AppState {
         unlockSheetMode = credentialVault.vaultExists ? .unlock : .setup
     }
 
-    private func handleUnlockSuccess() {
-        isVaultInitialized = true
-        isVaultUnlocked = true
+    private func refreshVaultStatus() {
+        isVaultInitialized = credentialVault.vaultExists
+        isVaultUnlocked = credentialVault.isUnlocked
+        hasRecoveryKey = credentialVault.hasRecoveryKey
+        savedCredentialCount = credentialVault.savedCredentialCount
+    }
+
+    private func handleUnlockSuccess(clearUnlockSheetMode: Bool = true) {
+        refreshVaultStatus()
         isScreenLocked = false
-        unlockSheetMode = nil
+        if clearUnlockSheetMode {
+            unlockSheetMode = nil
+        }
         lastUserActivityAt = Date()
 
         for tab in tabs {
@@ -1237,6 +1323,7 @@ final class AppState {
         }
         do {
             try credentialVault.setCredentials(existing, for: candidate.sessionID)
+            refreshVaultStatus()
         } catch {
             lastErrorMessage = "保存会话凭据失败：\(error.localizedDescription)"
         }

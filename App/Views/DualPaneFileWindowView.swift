@@ -48,9 +48,12 @@ struct DualPaneFileWindowView: View {
                     .background(p.bg.swiftUIColor)
                 }
             }
+            .disabled(appState.isScreenLocked)
 
             if appState.isScreenLocked {
-                LockScreenOverlayView(appState: appState, themeManager: themeManager)
+                LockScreenOverlayView(appState: appState, themeManager: themeManager) {
+                    localUnlockMode = .recover
+                }
             }
         }
         .floatingTooltipHost(controller: tooltipController, palette: p)

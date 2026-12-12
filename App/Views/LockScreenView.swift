@@ -1,3 +1,4 @@
+import AppKit
 import HarmonyTermCore
 import SwiftUI
 
@@ -5,18 +6,21 @@ enum UnlockSheetMode: String, Identifiable {
     case setup
     case unlock
     case change
+    case recover
+    case generateRecoveryKey
 
     var id: String { rawValue }
 }
 
-/// 整窗锁屏遮罩（保持后台 SSH 连接与传输不断，仅遮挡界面直到输入主密码解锁）。
+/// 整窗锁屏遮罩（保持后台 SSH 连接与传输不断，移除重置入口防锁屏绕过）。
 struct LockScreenOverlayView: View {
     @Bindable var appState: AppState
     let themeManager: ThemeManager
+    var onPresentRecovery: (() -> Void)? = nil
 
     @State private var password: String = ""
     @State private var errorMessage: String?
-    @State private var isConfirmingReset = false
+    @State private var isShowingForgotPopover = false
 
     var body: some View {
         let p = themeManager.palette
@@ -109,15 +113,38 @@ struct LockScreenOverlayView: View {
                     .pointingHandCursor()
                 }
 
-                Button("忘记主密码？重置保险库...") {
-                    isConfirmingReset = true
+                if appState.hasRecoveryKey {
+                    Button("忘记主密码？使用恢复密钥重设...") {
+                        if let onPresentRecovery {
+                            onPresentRecovery()
+                        } else {
+                            appState.unlockSheetMode = .recover
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.accent.swiftUIColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+                } else {
+                    Button("忘记主密码？") {
+                        isShowingForgotPopover.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+                    .popover(isPresented: $isShowingForgotPopover, arrowEdge: .bottom) {
+                        Text("为保护后台运行中的 SSH 会话不被绕过，锁屏界面不提供直接清空保险库操作。\n\n该保险库尚未配置恢复密钥：如确认无法回忆主密码，请先退出应用重开，在「设置 → 安全 → 危险操作与加密备份」中通过 macOS 系统密码验证执行安全重置（会自动保留加密备份）。")
+                            .font(themeManager.uiFont(sizeOffset: -1))
+                            .foregroundStyle(p.text.swiftUIColor)
+                            .padding(14)
+                            .frame(width: 290)
+                    }
                 }
-                .buttonStyle(.plain)
-                .font(themeManager.uiFont(sizeOffset: -2))
-                .foregroundStyle(p.muted.swiftUIColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
             }
             .padding(28)
             .frame(width: 360)
@@ -134,14 +161,6 @@ struct LockScreenOverlayView: View {
             password = ""
             errorMessage = nil
         }
-        .alert("确定重置凭据保险库？", isPresented: $isConfirmingReset) {
-            Button("取消", role: .cancel) {}
-            Button("重置保险库", role: .destructive) {
-                appState.resetVault()
-            }
-        } message: {
-            Text("重置将清空所有已保存的密码和私钥口令，但会保留你的会话列表与配置，且无法撤销。")
-        }
     }
 
     private func submitUnlock() {
@@ -155,22 +174,52 @@ struct LockScreenOverlayView: View {
     }
 }
 
-/// 主密码设置 / 解锁 / 修改弹窗（用于首次连接远程服务器或设置内管理）。
+/// 主密码设置 / 解锁 / 修改 / 恢复密钥找回 / 生成恢复密钥弹窗。
 struct MasterPasswordSheetView: View {
-    let mode: UnlockSheetMode
+    let initialMode: UnlockSheetMode
     @Bindable var appState: AppState
     let themeManager: ThemeManager
     @Environment(\.dismiss) private var dismiss
 
+    @State private var activeMode: UnlockSheetMode
     @State private var currentPassword: String = ""
     @State private var newPassword: String = ""
     @State private var confirmPassword: String = ""
+    @State private var recoveryKeyInput: String = ""
     @State private var errorMessage: String?
-    @State private var isConfirmingReset = false
+
+    @State private var revealedRecoveryKey: String?
+    @State private var revealContextSubtitle: String = ""
+    @State private var hasConfirmedSavedKey = false
+    @State private var copiedFeedback = false
+    @State private var exportStatusMessage: String?
+
+    init(
+        mode: UnlockSheetMode,
+        appState: AppState,
+        themeManager: ThemeManager
+    ) {
+        self.initialMode = mode
+        self.appState = appState
+        self.themeManager = themeManager
+        self._activeMode = State(initialValue: mode)
+    }
 
     var body: some View {
         let p = themeManager.palette
 
+        Group {
+            if let key = revealedRecoveryKey {
+                recoveryKeyRevealView(key: key, palette: p)
+            } else {
+                formView(palette: p)
+            }
+        }
+        .interactiveDismissDisabled(revealedRecoveryKey != nil && !hasConfirmedSavedKey)
+    }
+
+    @ViewBuilder
+    private func formView(palette p: ThemePalette) -> some View {
         VStack(spacing: 16) {
             HStack(spacing: 12) {
                 Image(nsImage: AppIconRenderer.iconImage(for: themeManager.settings.theme, size: 96))
@@ -188,7 +237,7 @@ struct MasterPasswordSheetView: View {
                 Spacer()
             }
 
-            passwordFieldsSection
+            passwordFieldsSection(palette: p)
 
             if let errorMessage {
                 Text(errorMessage)
@@ -198,9 +247,20 @@ struct MasterPasswordSheetView: View {
             }
 
             HStack {
-                if mode == .unlock {
-                    Button("重置保险库...") {
-                        isConfirmingReset = true
+                if activeMode == .unlock && appState.hasRecoveryKey {
+                    Button("使用恢复密钥重设...") {
+                        switchToRecoverMode()
+                    }
+                    .buttonStyle(.plain)
+                    .font(themeManager.uiFont(sizeOffset: -1))
+                    .foregroundStyle(p.accent.swiftUIColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+                } else if activeMode == .recover && initialMode == .unlock {
+                    Button("返回主密码解锁") {
+                        activeMode = .unlock
+                        errorMessage = nil
                     }
                     .buttonStyle(.plain)
                     .font(themeManager.uiFont(sizeOffset: -1))
@@ -228,68 +288,166 @@ struct MasterPasswordSheetView: View {
             }
         }
         .padding(22)
-        .frame(width: 420)
+        .frame(width: 440)
         .background(p.bg.swiftUIColor)
         .onAppear {
             currentPassword = ""
             newPassword = ""
             confirmPassword = ""
+            recoveryKeyInput = ""
             errorMessage = nil
         }
-        .alert("确定重置凭据保险库？", isPresented: $isConfirmingReset) {
-            Button("取消", role: .cancel) {}
-            Button("重置保险库", role: .destructive) {
-                appState.resetVault()
-                dismiss()
+    }
+
+    @ViewBuilder
+    private func recoveryKeyRevealView(key: String, palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(p.accent.swiftUIColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("请妥善保存恢复密钥")
+                        .font(themeManager.uiFont(sizeOffset: 4, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text(revealContextSubtitle)
+                        .font(themeManager.uiFont(sizeOffset: -1))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
             }
-        } message: {
-            Text("重置将清空所有已保存的密码和私钥口令，但会保留你的会话列表与配置，且无法撤销。")
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(key)
+                    .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(p.text.swiftUIColor)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .background(p.field.swiftUIColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(p.border.swiftUIColor, lineWidth: 1)
+                    )
+
+                HStack(spacing: 10) {
+                    Button {
+                        copyRecoveryKey(key)
+                    } label: {
+                        Label(copiedFeedback ? "已复制到剪贴板" : "复制恢复密钥", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                    .pointingHandCursor()
+
+                    Button {
+                        exportRecoveryKeyToFile(key)
+                    } label: {
+                        Label("导出到文本文件...", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .pointingHandCursor()
+
+                    Spacer()
+                }
+            }
+
+            if let exportStatusMessage {
+                Text(exportStatusMessage)
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.success.swiftUIColor)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.error.swiftUIColor)
+            }
+
+            Toggle("我已妥善保存此恢复密钥（关闭后将无法再次查看）", isOn: $hasConfirmedSavedKey)
+                .toggleStyle(.checkbox)
+                .font(themeManager.uiFont(sizeOffset: -1))
+                .foregroundStyle(p.text.swiftUIColor)
+                .pointingHandCursor()
+
+            HStack {
+                Spacer()
+                Button("完成") {
+                    appState.unlockSheetMode = nil
+                    dismiss()
+                    appState.requestFocusActiveTerminal()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .pointingHandCursor()
+                .disabled(!hasConfirmedSavedKey)
+            }
         }
+        .padding(22)
+        .frame(width: 480)
+        .background(p.bg.swiftUIColor)
     }
 
     @MainActor
     @ViewBuilder
-    private var passwordFieldsSection: some View {
+    private func passwordFieldsSection(palette p: ThemePalette) -> some View {
         VStack(spacing: 10) {
-            if mode == .unlock || mode == .change {
+            if activeMode == .unlock || activeMode == .change || activeMode == .generateRecoveryKey {
                 NoAutoFillSecureField(
-                    placeholder: mode == .unlock ? "主密码" : "当前主密码",
+                    placeholder: activeMode == .unlock ? "主密码" : "当前主密码",
                     text: $currentPassword,
                     style: .roundedBorder,
                     autoFocus: true,
-                    onSubmit: mode == .unlock ? { submit() } : nil
+                    onSubmit: (activeMode == .unlock || activeMode == .generateRecoveryKey) ? { submit() } : nil
                 )
             }
 
-            if mode == .setup || mode == .change {
+            if activeMode == .recover {
+                TextField(
+                    "恢复密钥（如 HTRK-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX）",
+                    text: $recoveryKeyInput
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+            }
+
+            if activeMode == .setup || activeMode == .change || activeMode == .recover {
                 NoAutoFillSecureField(
-                    placeholder: mode == .setup ? "设置主密码" : "新主密码",
+                    placeholder: activeMode == .setup ? "设置主密码" : "新主密码",
                     text: $newPassword,
                     style: .roundedBorder,
-                    autoFocus: mode == .setup
+                    autoFocus: activeMode == .setup
                 )
                 NoAutoFillSecureField(
-                    placeholder: "确认主密码",
+                    placeholder: activeMode == .setup ? "确认主密码" : "确认新主密码",
                     text: $confirmPassword,
                     style: .roundedBorder,
                     onSubmit: { submit() }
                 )
             }
+
+            if activeMode == .generateRecoveryKey && appState.hasRecoveryKey {
+                Text("注意：重新生成后，此前保存的旧恢复密钥将立即失效。")
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.warning.swiftUIColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
     private var titleText: String {
-        switch mode {
+        switch activeMode {
         case .setup: return "设置软件全局主密码"
         case .unlock: return "解锁 HarmonyTerm"
         case .change: return "修改软件全局主密码"
+        case .recover: return "使用恢复密钥重设主密码"
+        case .generateRecoveryKey: return appState.hasRecoveryKey ? "重新生成恢复密钥" : "生成恢复密钥"
         }
     }
 
     private var subtitleText: String {
-        switch mode {
+        switch activeMode {
         case .setup:
-            return "该主密码保护整个 HarmonyTerm 软件及所有保存的连接凭据，无需为单个服务器单独设置。"
+            return "该主密码保护整个 HarmonyTerm 软件及所有保存的连接凭据，系统将同步生成一次性恢复密钥。"
         case .unlock:
             if appState.pendingDuplicateSessionAfterUnlock != nil {
                 return "复制会话时需要同步已保存的密码或私钥口令，请先输入软件主密码解锁。"
@@ -298,22 +456,37 @@ struct MasterPasswordSheetView: View {
                 ? "已开启软件全局锁定保护，输入软件主密码解锁后即可连接全部服务器。"
                 : "输入软件全局主密码以恢复访问。"
         case .change:
-            return "修改后将使用新的随机盐值重新加密软件凭据保险库。"
+            return "修改后将使用新的随机盐值重新加密主密码槽位，原有恢复密钥继续有效。"
+        case .recover:
+            return "输入保存的恢复密钥并设置新主密码，全部已保存的服务器密码与私钥口令将完整保留。"
+        case .generateRecoveryKey:
+            return "验证当前主密码后生成新的离线恢复密钥，用于主密码遗忘时无损找回。"
         }
     }
 
     private var actionButtonTitle: String {
-        switch mode {
-        case .setup: return "创建并解锁"
+        switch activeMode {
+        case .setup: return "创建并生成恢复密钥"
         case .unlock: return "解锁"
         case .change: return "保存修改"
+        case .recover: return "重设主密码并解锁"
+        case .generateRecoveryKey: return "验证并生成"
         }
+    }
+
+    private func switchToRecoverMode() {
+        currentPassword = ""
+        newPassword = ""
+        confirmPassword = ""
+        recoveryKeyInput = ""
+        errorMessage = nil
+        activeMode = .recover
     }
 
     private func submit() {
         errorMessage = nil
         do {
-            switch mode {
+            switch activeMode {
             case .setup:
                 guard !newPassword.isEmpty else {
                     errorMessage = "主密码不能为空"
@@ -323,8 +496,11 @@ struct MasterPasswordSheetView: View {
                     errorMessage = "两次输入的主密码不一致"
                     return
                 }
-                try appState.setupMasterPassword(newPassword)
-                dismiss()
+                let generatedKey = try appState.setupMasterPassword(newPassword)
+                presentReveal(
+                    key: generatedKey,
+                    subtitle: "以后忘记主密码时，可使用此密钥无损重设主密码而不丢失任何凭据。"
+                )
 
             case .unlock:
                 guard !currentPassword.isEmpty else {
@@ -332,6 +508,7 @@ struct MasterPasswordSheetView: View {
                     return
                 }
                 try appState.unlockVault(masterPassword: currentPassword)
+                currentPassword = ""
                 dismiss()
 
             case .change:
@@ -344,10 +521,100 @@ struct MasterPasswordSheetView: View {
                     return
                 }
                 try appState.changeMasterPassword(current: currentPassword, new: newPassword)
+                currentPassword = ""
+                newPassword = ""
+                confirmPassword = ""
                 dismiss()
+
+            case .recover:
+                guard !recoveryKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    errorMessage = "请输入恢复密钥"
+                    return
+                }
+                guard !newPassword.isEmpty else {
+                    errorMessage = "新主密码不能为空"
+                    return
+                }
+                guard newPassword == confirmPassword else {
+                    errorMessage = "两次输入的新主密码不一致"
+                    return
+                }
+                let rotatedKey = try appState.recoverMasterPassword(
+                    recoveryKey: recoveryKeyInput,
+                    newMasterPassword: newPassword
+                )
+                presentReveal(
+                    key: rotatedKey,
+                    subtitle: "主密码已无损重设，所有已保存凭据均已保留。旧恢复密钥已失效，请保存本次新密钥。"
+                )
+
+            case .generateRecoveryKey:
+                guard !currentPassword.isEmpty else {
+                    errorMessage = "请输入当前主密码"
+                    return
+                }
+                let generatedKey = try appState.generateRecoveryKey(currentMasterPassword: currentPassword)
+                presentReveal(
+                    key: generatedKey,
+                    subtitle: "请将其保存到 Apple 密码或离线备忘录；关闭窗口后将无法再次查看。"
+                )
             }
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func presentReveal(key: String, subtitle: String) {
+        currentPassword = ""
+        newPassword = ""
+        confirmPassword = ""
+        recoveryKeyInput = ""
+        hasConfirmedSavedKey = false
+        copiedFeedback = false
+        exportStatusMessage = nil
+        revealContextSubtitle = subtitle
+        revealedRecoveryKey = key
+    }
+
+    private func copyRecoveryKey(_ key: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(key, forType: .string)
+        copiedFeedback = true
+    }
+
+    private func exportRecoveryKeyToFile(_ key: String) {
+        errorMessage = nil
+        exportStatusMessage = nil
+
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "HarmonyTerm-Recovery-Key.txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let content = """
+        HarmonyTerm 凭据保险库恢复密钥（Recovery Key）
+        ================================================
+
+        恢复密钥：\(key)
+
+        说明：
+        1. 此密钥仅在忘记 HarmonyTerm 软件主密码时用于无损重设主密码。
+        2. 请妥善保管在加密密码管理器或安全离线位置，切勿泄露给他人。
+        """
+        let data = Data(content.utf8)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        guard fm.createFile(
+            atPath: url.path,
+            contents: data,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            errorMessage = "导出恢复密钥失败：无法写入文件 \(url.lastPathComponent)"
+            return
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        exportStatusMessage = "已安全导出到：\(url.lastPathComponent)（权限 0600）"
     }
 }

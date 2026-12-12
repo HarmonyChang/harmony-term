@@ -133,7 +133,7 @@ public enum SSHCommandBuilder {
 
     public static func compactPromptRemoteCommand(depth: Int) -> String {
         let clamped = max(1, min(depth, 5))
-        return "exec env PROMPT_DIRTRIM=\(clamped) /bin/sh -c 'exec \"${SHELL:-/bin/sh}\" -l'"
+        return "exec env PROMPT_DIRTRIM=\(clamped) /bin/sh -c 'if [ -e \"$HOME/.hushlogin\" ]; then :; else _ht_dyn=\"\"; for _ht_f in /run/motd.dynamic /var/run/motd.dynamic; do if [ -f \"$_ht_f\" ] && [ -r \"$_ht_f\" ]; then cat \"$_ht_f\" 2>/dev/null; _ht_dyn=\"$_ht_f\"; break; fi; done; if [ -f /etc/motd ] && [ -r /etc/motd ]; then if [ -n \"$_ht_dyn\" ] && [ /etc/motd -ef \"$_ht_dyn\" ] 2>/dev/null; then :; else cat /etc/motd 2>/dev/null; fi; fi; for _ht_f in /run/motd.d/* /etc/motd.d/*; do [ -f \"$_ht_f\" ] && [ -r \"$_ht_f\" ] && cat \"$_ht_f\" 2>/dev/null; done; unset _ht_dyn _ht_f; fi; exec \"${SHELL:-/bin/sh}\" -l'"
     }
 
     /// 供已连接终端手动触发的跨 Shell 提示符目录精简/恢复指令（带前导空格避免记录到 Shell 历史）。
