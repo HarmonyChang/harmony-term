@@ -39,6 +39,7 @@ struct QuickCommandsPopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
+                .accessibilityLabel(isPresentingAddForm ? "收起新增表单" : "新增快捷命令")
                 .help("新增快捷命令")
             }
 
@@ -72,15 +73,11 @@ struct QuickCommandsPopoverView: View {
                             .toggleStyle(.checkbox)
                             .font(themeManager.uiFont(sizeOffset: -2))
                             .foregroundStyle(p.text2.swiftUIColor)
-                            .pointingHandCursor()
                         Spacer()
                         Button("保存") {
                             saveNewCommand()
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(p.accent.swiftUIColor)
-                        .controlSize(.small)
-                        .pointingHandCursor()
+                        .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
                         .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -119,8 +116,18 @@ struct QuickCommandsPopoverView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 7)
-                            .disabled(appState.activeTab == nil)
+                            .interactiveHover(
+                                fill: p.field.swiftUIColor,
+                                cornerRadius: 7,
+                                enabled: appState.activeTab?.focusedPane.connectionState == .connected
+                            )
+                            .disabled(appState.activeTab?.focusedPane.connectionState != .connected)
+                            .opacity(appState.activeTab?.focusedPane.connectionState == .connected ? 1 : 0.5)
+                            .help(
+                                appState.activeTab?.focusedPane.connectionState == .connected
+                                    ? "发送到当前焦点终端"
+                                    : "当前终端未处于已连接状态，暂不可发送"
+                            )
 
                             Button {
                                 appState.deleteQuickCommand(id: item.id)
@@ -132,6 +139,7 @@ struct QuickCommandsPopoverView: View {
                             }
                             .buttonStyle(.plain)
                             .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+                            .accessibilityLabel("删除快捷命令 \(item.title)")
                             .help("删除")
                         }
                         .padding(.horizontal, 8)

@@ -214,103 +214,74 @@ struct FilePanelView: View {
 
             Spacer()
 
-            Button {
+            ToolbarIconButton(
+                systemImage: model.followTerminalDirectory ? "link.circle.fill" : "link.circle",
+                label: "跟随终端当前目录（OSC 7）",
+                palette: p,
+                isActive: model.followTerminalDirectory
+            ) {
                 model.followTerminalDirectory.toggle()
-            } label: {
-                Image(systemName: model.followTerminalDirectory ? "link.circle.fill" : "link.circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(model.followTerminalDirectory ? p.accent.swiftUIColor : p.muted.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip("跟随终端当前目录（OSC 7）")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: "square.and.arrow.up",
+                label: "上传本地文件或文件夹...",
+                palette: p
+            ) {
                 let urls = FilePickerHelper.pickUploadURLs()
                 guard !urls.isEmpty else { return }
                 pendingUploadURLs = urls
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.text2.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip("上传本地文件或文件夹...")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: "folder.badge.plus",
+                label: "新建远端目录",
+                palette: p
+            ) {
                 isPresentingMkdir = true
-            } label: {
-                Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.text2.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip("新建远端目录")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: "arrow.clockwise",
+                label: "刷新远端目录",
+                palette: p
+            ) {
                 Task { await model.refreshRemote() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.text2.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip("刷新远端目录")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: columnState.forceShowAllColumns ? "tablecells.fill" : "tablecells",
+                label: columnState.forceShowAllColumns ? "恢复按宽度自动隐藏列" : "展开全部文件信息列",
+                palette: p,
+                isActive: columnState.forceShowAllColumns
+            ) {
                 columnState.forceShowAllColumns.toggle()
-            } label: {
-                Image(systemName: columnState.forceShowAllColumns ? "tablecells.fill" : "tablecells")
-                    .font(.system(size: 12))
-                    .foregroundStyle(columnState.forceShowAllColumns ? p.accent.swiftUIColor : p.text2.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip(columnState.forceShowAllColumns ? "恢复按宽度自动隐藏列" : "展开全部文件信息列")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: dockEdge == .trailing ? "rectangle.bottomhalf.inset.filled" : "rectangle.righthalf.inset.filled",
+                label: dockEdge == .trailing ? "切换到底部停靠" : "切换到右侧停靠",
+                palette: p
+            ) {
                 dockEdge = dockEdge == .trailing ? .bottom : .trailing
-            } label: {
-                Image(systemName: dockEdge == .trailing ? "rectangle.bottomhalf.inset.filled" : "rectangle.righthalf.inset.filled")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.text2.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip(dockEdge == .trailing ? "切换到底部停靠" : "切换到右侧停靠")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: "macwindow.on.rectangle",
+                label: "弹出独立双栏文件窗口",
+                palette: p,
+                isActive: true
+            ) {
                 onOpenDualPane()
-            } label: {
-                Image(systemName: "macwindow.on.rectangle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.accent.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip("弹出独立双栏文件窗口")
 
-            Button {
+            ToolbarIconButton(
+                systemImage: "xmark",
+                label: "关闭文件面板 (⌘⇧F)",
+                palette: p
+            ) {
                 onClose()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(p.muted.swiftUIColor)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
-            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 6)
-            .quickTooltip("关闭文件面板 (⌘⇧F)")
         }
     }
 
@@ -350,6 +321,7 @@ struct FilePanelView: View {
                         }
                         .buttonStyle(.plain)
                         .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 999)
+                        .accessibilityLabel("清除过滤")
                     }
                 }
                 .padding(.horizontal, 8)
@@ -383,6 +355,7 @@ struct FilePanelView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .pointingHandCursor()
+                .accessibilityLabel("排序方式")
                 .help("排序方式")
             }
         }

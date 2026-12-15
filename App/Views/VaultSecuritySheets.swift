@@ -156,9 +156,7 @@ struct VaultResetSheetView: View {
                 Button(isWorking ? "正在验证与重置..." : "验证并安全重置", role: .destructive) {
                     performReset()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.error.swiftUIColor)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .error))
                 .disabled(!canReset || isWorking)
             }
         }
@@ -210,9 +208,8 @@ struct VaultResetSheetView: View {
                 Button("完成") {
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 .keyboardShortcut(.defaultAction)
-                .pointingHandCursor()
             }
         }
         .padding(22)
@@ -244,6 +241,9 @@ struct VaultResetSheetView: View {
                 } else {
                     didCompleteWithoutBackup = true
                 }
+            } catch let bioErr as BiometricUnlockError where bioErr.isUserCancelled {
+                isWorking = false
+                errorMessage = nil
             } catch {
                 isWorking = false
                 errorMessage = error.localizedDescription
@@ -252,7 +252,7 @@ struct VaultResetSheetView: View {
     }
 }
 
-/// 从历史加密备份文件（`vault-*.bin.bak`）验证原主密码后无损恢复凭据。
+/// 从历史加密备份文件（`vault-*.bin.bak`）验证原主密码后无损恢复凭据（若当前已初始化保险库，需先强鉴权并清场断连防绕过）。
 struct VaultRestoreBackupSheetView: View {
     @Bindable var appState: AppState
     let themeManager: ThemeManager
@@ -260,8 +260,26 @@ struct VaultRestoreBackupSheetView: View {
 
     @State private var backups: [URL] = []
     @State private var selectedBackupURL: URL?
+    @State private var currentMasterPassword: String = ""
+    @State private var requireSystemAuthInstead = false
     @State private var masterPassword: String = ""
+    @State private var isWorking = false
     @State private var errorMessage: String?
+
+    private var needsCurrentVaultAuth: Bool {
+        appState.isVaultInitialized
+    }
+
+    private var requiresCurrentMasterPasswordField: Bool {
+        needsCurrentVaultAuth && appState.isVaultUnlocked && !requireSystemAuthInstead
+    }
+
+    private var canSubmit: Bool {
+        selectedBackupURL != nil
+            && !masterPassword.isEmpty
+            && (!requiresCurrentMasterPasswordField || !currentMasterPassword.isEmpty)
+            && !isWorking
+    }
 
     var body: some View {
         let p = themeManager.palette
@@ -278,11 +296,16 @@ struct VaultRestoreBackupSheetView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .pointingHandCursor()
+                .disabled(isWorking)
             }
 
-            Text("选择此前归档的 `.bak` 加密保险库并输入该备份对应的原主密码，验证通过后将无损恢复其中的全部服务器密码与私钥口令。")
-                .font(themeManager.uiFont(sizeOffset: -1))
-                .foregroundStyle(p.text2.swiftUIColor)
+            Text(
+                needsCurrentVaultAuth
+                    ? "当前已存在凭据保险库：恢复备份前将先验证当前身份并自动归档现有保险库，同时断开所有活动终端与 SFTP 连接以防绕过锁定。"
+                    : "选择此前归档的 `.bak` 加密保险库并输入该备份对应的原主密码，验证通过后将无损恢复其中的全部服务器密码与私钥口令。"
+            )
+            .font(themeManager.uiFont(sizeOffset: -1))
+            .foregroundStyle(p.text2.swiftUIColor)
 
             if backups.isEmpty {
                 VStack(spacing: 8) {
@@ -329,11 +352,12 @@ struct VaultRestoreBackupSheetView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .disabled(isWorking)
                         }
                     }
                     .padding(6)
                 }
-                .frame(height: 150)
+                .frame(height: 140)
                 .background(p.field.swiftUIColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -341,12 +365,76 @@ struct VaultRestoreBackupSheetView: View {
                 )
             }
 
-            NoAutoFillSecureField(
-                placeholder: "输入该备份对应的原主密码",
-                text: $masterPassword,
-                style: .roundedBorder,
-                onSubmit: restoreAction
-            )
+            if needsCurrentVaultAuth {
+                if requiresCurrentMasterPasswordField {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("1. 验证当前主密码")
+                                .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
+                                .foregroundStyle(p.text.swiftUIColor)
+                            Spacer()
+                            if BiometricUnlockService.canAuthenticateDeviceOwner() {
+                                Button("改用 macOS 系统密码验证") {
+                                    requireSystemAuthInstead = true
+                                    currentMasterPassword = ""
+                                    errorMessage = nil
+                                }
+                                .buttonStyle(.plain)
+                                .font(themeManager.uiFont(sizeOffset: -2))
+                                .foregroundStyle(p.accent.swiftUIColor)
+                                .pointingHandCursor()
+                            }
+                        }
+                        NoAutoFillSecureField(
+                            placeholder: "输入当前软件主密码",
+                            text: $currentMasterPassword,
+                            style: .roundedBorder,
+                            autoFocus: true
+                        )
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.badge.key.fill")
+                                .foregroundStyle(p.warning.swiftUIColor)
+                            Text("1. 点击恢复后将调起 macOS 系统身份验证（本机开机密码或 Touch ID），以防止未授权替换当前保险库。")
+                                .font(themeManager.uiFont(sizeOffset: -1))
+                                .foregroundStyle(p.text.swiftUIColor)
+                        }
+                        if appState.isVaultUnlocked && requireSystemAuthInstead {
+                            HStack {
+                                Spacer()
+                                Button("改用当前主密码验证") {
+                                    requireSystemAuthInstead = false
+                                    errorMessage = nil
+                                }
+                                .buttonStyle(.plain)
+                                .font(themeManager.uiFont(sizeOffset: -2))
+                                .foregroundStyle(p.accent.swiftUIColor)
+                                .pointingHandCursor()
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.field.swiftUIColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                if needsCurrentVaultAuth {
+                    Text("2. 输入所选备份对应的原主密码")
+                        .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
+                        .foregroundStyle(p.text.swiftUIColor)
+                }
+                NoAutoFillSecureField(
+                    placeholder: "输入该备份对应的原主密码",
+                    text: $masterPassword,
+                    style: .roundedBorder,
+                    autoFocus: !needsCurrentVaultAuth,
+                    onSubmit: restoreAction
+                )
+            }
 
             if let errorMessage {
                 Text(errorMessage)
@@ -361,19 +449,20 @@ struct VaultRestoreBackupSheetView: View {
                 }
                 .pointingHandCursor()
                 .keyboardShortcut(.cancelAction)
+                .disabled(isWorking)
 
-                Button("验证密码并恢复") {
+                Button(isWorking ? "正在验证与恢复..." : "验证密码并恢复") {
                     restoreAction()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 .keyboardShortcut(.defaultAction)
-                .pointingHandCursor()
-                .disabled(selectedBackupURL == nil || masterPassword.isEmpty)
+                .disabled(!canSubmit)
             }
         }
         .padding(22)
-        .frame(width: 480)
+        .frame(width: 490)
         .background(p.surface.swiftUIColor)
+        .interactiveDismissDisabled(isWorking)
         .onAppear {
             backups = appState.credentialVault.listVaultBackups()
             selectedBackupURL = backups.first
@@ -407,14 +496,32 @@ struct VaultRestoreBackupSheetView: View {
     }
 
     private func restoreAction() {
-        guard let selectedBackupURL else { return }
+        guard canSubmit, let selectedBackupURL else { return }
         errorMessage = nil
-        do {
-            try appState.restoreVaultFromBackup(backupURL: selectedBackupURL, masterPassword: masterPassword)
-            masterPassword = ""
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
+        isWorking = true
+        let useSystem = needsCurrentVaultAuth && (requireSystemAuthInstead || !appState.isVaultUnlocked)
+        let currentPasswordSnapshot = currentMasterPassword
+        let backupPasswordSnapshot = masterPassword
+
+        Task {
+            do {
+                try await appState.restoreVaultFromBackup(
+                    backupURL: selectedBackupURL,
+                    backupMasterPassword: backupPasswordSnapshot,
+                    currentMasterPassword: useSystem ? nil : currentPasswordSnapshot,
+                    requireSystemAuth: useSystem
+                )
+                isWorking = false
+                currentMasterPassword = ""
+                masterPassword = ""
+                dismiss()
+            } catch let bioErr as BiometricUnlockError where bioErr.isUserCancelled {
+                isWorking = false
+                errorMessage = nil
+            } catch {
+                isWorking = false
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

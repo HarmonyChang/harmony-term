@@ -43,6 +43,7 @@ final class EditorTabModel: Identifiable {
     var createBackupOnSave: Bool
     var conflictState: EditorConflictState?
     var isPresentingDiffSheet: Bool = false
+    private(set) var loadGeneration: Int = 0
 
     @ObservationIgnored
     weak var attachedTextView: NSTextView?
@@ -112,6 +113,7 @@ final class EditorTabModel: Identifiable {
 
             let firstLine = decoded.text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
             language = SyntaxLanguage.detect(path: remotePath, firstLine: firstLine)
+            loadGeneration &+= 1
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -142,10 +144,13 @@ final class EditorTabModel: Identifiable {
             do {
                 let latestAttrs = try await fileManager.statRemoteFile(path: remotePath)
                 if latestAttrs.modificationTime != baseline.modificationTime || latestAttrs.size != baseline.size {
-                    let latestData = (try? await fileManager.readRemoteFileForEditor(path: remotePath).data) ?? Data()
+                    let latestData = try await fileManager.readRemoteFileForEditor(path: remotePath).data
                     let latestText = (try? RemoteTextCodec.decode(latestData).text)
                         ?? String(decoding: latestData, as: UTF8.self)
-                    let diffLines = TextLineDiff.compute(remoteText: latestText, localText: text)
+                    let localSnapshot = text
+                    let diffLines = await Task.detached(priority: .userInitiated) {
+                        TextLineDiff.compute(remoteText: latestText, localText: localSnapshot)
+                    }.value
                     conflictState = EditorConflictState(
                         remoteAttributes: latestAttrs,
                         remoteText: latestText,
@@ -162,14 +167,19 @@ final class EditorTabModel: Identifiable {
 
         do {
             if createBackupOnSave, !originalRawData.isEmpty {
-                try await fileManager.writeRemoteFileInPlace(
+                try await fileManager.writeRemoteFileSafely(
                     data: originalRawData,
                     to: remotePath + ".bak",
                     permissions: baselineAttributes?.unixMode
                 )
             }
 
-            try await fileManager.writeRemoteFileInPlace(data: payload, to: remotePath)
+            try await fileManager.writeRemoteFileSafely(
+                data: payload,
+                to: remotePath,
+                permissions: baselineAttributes?.unixMode,
+                fallbackBackupData: createBackupOnSave ? nil : originalRawData
+            )
             let updatedAttrs = try? await fileManager.statRemoteFile(path: remotePath)
 
             originalRawData = payload

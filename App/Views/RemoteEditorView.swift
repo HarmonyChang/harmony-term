@@ -27,6 +27,7 @@ struct RemoteEditorView: View {
                     tab: tab,
                     text: tab.text,
                     language: tab.language,
+                    loadGeneration: tab.loadGeneration,
                     themeSignature: "\(themeManager.settings.theme.rawValue)|\(themeManager.isDark)",
                     themeManager: themeManager
                 )
@@ -86,8 +87,17 @@ struct RemoteEditorView: View {
             }
             .labelsHidden()
             .controlSize(.small)
-            .frame(width: 108)
-            .pointingHandCursor()
+            .frame(width: 102)
+
+            Picker("编码", selection: $tab.encoding) {
+                ForEach(TextFileEncoding.allCases) { enc in
+                    Text(enc.displayName).tag(enc)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 112)
+            .help("切换文本保存编码（遇到非兼容字符时请切换为 UTF-8）")
 
             Picker("换行", selection: $tab.lineEnding) {
                 ForEach(TextLineEnding.allCases) { ending in
@@ -96,14 +106,12 @@ struct RemoteEditorView: View {
             }
             .labelsHidden()
             .controlSize(.small)
-            .frame(width: 102)
-            .pointingHandCursor()
+            .frame(width: 98)
 
             Toggle(".bak 备份", isOn: $tab.createBackupOnSave)
                 .toggleStyle(.checkbox)
                 .font(themeManager.uiFont(sizeOffset: -2))
                 .foregroundStyle(p.text2.swiftUIColor)
-                .pointingHandCursor()
                 .help("保存覆盖前在同目录写入 .bak 备份")
 
             Button {
@@ -115,6 +123,7 @@ struct RemoteEditorView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .pointingHandCursor()
+            .accessibilityLabel("查找与替换")
             .help("查找与替换 (⌘F)")
 
             Button {
@@ -127,6 +136,7 @@ struct RemoteEditorView: View {
             .controlSize(.small)
             .pointingHandCursor()
             .disabled(tab.isLoading || tab.isSaving)
+            .accessibilityLabel("重新从服务器加载")
             .help("重新从服务器加载")
 
             Button {
@@ -144,10 +154,7 @@ struct RemoteEditorView: View {
                         .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.accent.swiftUIColor)
-            .controlSize(.small)
-            .pointingHandCursor()
+            .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
             .disabled(tab.isLoading || tab.isSaving || !tab.isDirty)
         }
         .padding(.horizontal, 12)
@@ -181,10 +188,7 @@ struct RemoteEditorView: View {
             Button("强制覆盖") {
                 isConfirmingForceOverwrite = true
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.warning.swiftUIColor)
-            .controlSize(.small)
-            .pointingHandCursor()
+            .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .warning, compact: true))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -213,10 +217,7 @@ struct RemoteEditorView: View {
                 Button("重连并重试保存") {
                     Task { await tab.reconnectAndRetrySave() }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.accent.swiftUIColor)
-                .controlSize(.small)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
             } else {
                 Button("重试读取") {
                     Task { await tab.load() }

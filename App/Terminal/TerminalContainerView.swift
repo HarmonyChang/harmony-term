@@ -8,6 +8,7 @@ final class TerminalHostNSView: NSView {
 
     let instanceID: UInt64
     var isDismantled = false
+    var isScreenLocked = false
     private weak var mountedTerminalView: LocalProcessTerminalView?
     private var mountedTabID: UUID?
     private var lastAppliedFocusNonce: Int = -1
@@ -115,10 +116,11 @@ final class TerminalHostNSView: NSView {
     }
 
     private func scheduleFocusOnMountedTerminal() {
-        guard let terminalView = mountedTerminalView else { return }
+        guard !isScreenLocked, let terminalView = mountedTerminalView else { return }
         DispatchQueue.main.async { [weak self, weak terminalView] in
             guard let self,
                   !self.isDismantled,
+                  !self.isScreenLocked,
                   let terminalView,
                   terminalView.superview === self,
                   let window = terminalView.window,
@@ -139,11 +141,13 @@ struct TerminalContainerView: NSViewRepresentable {
     let themeManager: ThemeManager
     var focusOnMount: Bool = true
     var focusNonce: Int = 0
+    var isScreenLocked: Bool = false
     var onInteract: (() -> Void)?
 
     func makeNSView(context: Context) -> TerminalHostNSView {
         let host = TerminalHostNSView(frame: .zero)
         host.wantsLayer = true
+        host.isScreenLocked = isScreenLocked
         host.onInteract = onInteract
         host.applyThemeIfNeeded(themeManager: themeManager, to: tab.terminalView, tabID: tab.id)
         host.mount(tab.terminalView, tabID: tab.id, focusOnMount: focusOnMount, focusNonce: focusNonce)
@@ -151,6 +155,7 @@ struct TerminalContainerView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: TerminalHostNSView, context: Context) {
+        nsView.isScreenLocked = isScreenLocked
         nsView.onInteract = onInteract
         nsView.applyThemeIfNeeded(themeManager: themeManager, to: tab.terminalView, tabID: tab.id)
         nsView.mount(tab.terminalView, tabID: tab.id, focusOnMount: focusOnMount, focusNonce: focusNonce)

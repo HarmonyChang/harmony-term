@@ -41,6 +41,7 @@ struct PortForwardingSheetView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .pointingHandCursor()
+                .accessibilityLabel("刷新连接状态")
                 .help("刷新连接状态")
                 Button("完成") { dismiss() }
                     .pointingHandCursor()
@@ -114,10 +115,7 @@ struct PortForwardingSheetView: View {
                                         await refreshMasterStatus()
                                     }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(active ? p.warning.swiftUIColor : p.accent.swiftUIColor)
-                                .controlSize(.small)
-                                .pointingHandCursor()
+                                .buttonStyle(HTPrimaryButtonStyle(palette: p, role: active ? .warning : .accent, compact: true))
                                 .disabled(busyRuleIDs.contains(rule.id) || (!active && !isMasterAlive))
 
                                 Button(role: .destructive) {
@@ -133,6 +131,7 @@ struct PortForwardingSheetView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .pointingHandCursor()
+                                .accessibilityLabel("删除规则 \(rule.summary)")
                                 .disabled(busyRuleIDs.contains(rule.id))
                             }
                             .padding(10)
@@ -158,7 +157,6 @@ struct PortForwardingSheetView: View {
                         }
                     }
                     .frame(width: 210)
-                    .pointingHandCursor()
 
                     TextField("绑定地址", text: $bindAddress)
                         .textFieldStyle(.roundedBorder)
@@ -187,9 +185,7 @@ struct PortForwardingSheetView: View {
                     Button("添加") {
                         addRule()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent.swiftUIColor)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 }
             }
             .padding(12)
@@ -204,6 +200,7 @@ struct PortForwardingSheetView: View {
     }
 
     private func refreshMasterStatus() async {
+        await appState.reconcileActiveForwards(for: session.id)
         isMasterAlive = await appState.checkAliveControlMaster(for: session.id)
     }
 

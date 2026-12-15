@@ -158,6 +158,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var editorCreateBackupOnSave: Bool
     public var touchIDUnlockEnabled: Bool
     public var promptDirectoryTrimDepth: Int
+    public var confirmMultilinePaste: Bool
+    public var copyOnSelect: Bool
+    public var optionAsMetaKey: Bool
 
     public var autoLockOption: AutoLockOption {
         get { AutoLockOption.normalized(minutes: autoLockMinutes) }
@@ -178,7 +181,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoLockMinutes: Int = 5,
         editorCreateBackupOnSave: Bool = false,
         touchIDUnlockEnabled: Bool = false,
-        promptDirectoryTrimDepth: Int = PromptDirectoryTrimOption.keep2.rawValue
+        promptDirectoryTrimDepth: Int = PromptDirectoryTrimOption.keep2.rawValue,
+        confirmMultilinePaste: Bool = true,
+        copyOnSelect: Bool = false,
+        optionAsMetaKey: Bool = true
     ) {
         self.theme = theme
         self.appearance = appearance
@@ -189,6 +195,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.editorCreateBackupOnSave = editorCreateBackupOnSave
         self.touchIDUnlockEnabled = touchIDUnlockEnabled
         self.promptDirectoryTrimDepth = promptDirectoryTrimDepth
+        self.confirmMultilinePaste = confirmMultilinePaste
+        self.copyOnSelect = copyOnSelect
+        self.optionAsMetaKey = optionAsMetaKey
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -201,6 +210,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case editorCreateBackupOnSave
         case touchIDUnlockEnabled
         case promptDirectoryTrimDepth
+        case confirmMultilinePaste
+        case copyOnSelect
+        case optionAsMetaKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -215,13 +227,23 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.touchIDUnlockEnabled = try container.decodeIfPresent(Bool.self, forKey: .touchIDUnlockEnabled) ?? false
         self.promptDirectoryTrimDepth = try container.decodeIfPresent(Int.self, forKey: .promptDirectoryTrimDepth)
             ?? PromptDirectoryTrimOption.keep2.rawValue
+        self.confirmMultilinePaste = try container.decodeIfPresent(Bool.self, forKey: .confirmMultilinePaste) ?? true
+        self.copyOnSelect = try container.decodeIfPresent(Bool.self, forKey: .copyOnSelect) ?? false
+        self.optionAsMetaKey = try container.decodeIfPresent(Bool.self, forKey: .optionAsMetaKey) ?? true
     }
 }
 
-/// 基于 UserDefaults 的偏好设置存储。
-public final class SettingsStore: Sendable {
+/// 基于 UserDefaults 的偏好设置存储（损坏时自动备份原始数据并暂停覆盖写入）。
+public final class SettingsStore: @unchecked Sendable {
     private let suiteName: String?
     private let key = "harmonyterm.app.settings.v1"
+    private let corruptBackupKey = "harmonyterm.app.settings.v1.corrupt"
+    private let lock = NSLock()
+    private var writeLockedFlag = false
+
+    public var isWriteLocked: Bool {
+        lock.withLock { writeLockedFlag }
+    }
 
     public init(suiteName: String? = nil) {
         self.suiteName = suiteName
@@ -235,18 +257,40 @@ public final class SettingsStore: Sendable {
     }
 
     public func load() -> AppSettings {
-        guard let data = defaults().data(forKey: key) else {
-            return AppSettings()
+        loadSafely().settings
+    }
+
+    public func loadSafely() -> (settings: AppSettings, warning: String?) {
+        let ud = defaults()
+        guard let data = ud.data(forKey: key) else {
+            lock.withLock { writeLockedFlag = false }
+            return (AppSettings(), nil)
         }
         do {
-            return try JSONDecoder().decode(AppSettings.self, from: data)
+            let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+            lock.withLock { writeLockedFlag = false }
+            return (decoded, nil)
         } catch {
-            return AppSettings()
+            ud.set(data, forKey: corruptBackupKey)
+            lock.withLock { writeLockedFlag = true }
+            return (AppSettings(), "偏好设置解析失败，已备份原始数据至 UserDefaults(\(corruptBackupKey)) 并回退默认值。")
+        }
+    }
+
+    public func resetCorruptedAndUnlock() {
+        lock.withLock {
+            defaults().removeObject(forKey: key)
+            writeLockedFlag = false
         }
     }
 
     public func save(_ settings: AppSettings) throws {
         let data = try JSONEncoder().encode(settings)
-        defaults().set(data, forKey: key)
+        try lock.withLock {
+            if writeLockedFlag {
+                throw SafeStorageError.writeLocked(fileName: key, backupPath: corruptBackupKey)
+            }
+            defaults().set(data, forKey: key)
+        }
     }
 }

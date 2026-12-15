@@ -86,6 +86,8 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
     // MARK: - SSH 字段
 
     public var host: String
+    /// 从 ~/.ssh/config 导入且保留 Host 别名时记录解析后的 HostName，便于 askpass 校验密码提示归属。
+    public var resolvedHostName: String?
     public var port: Int
     public var username: String
     public var authMethod: AuthMethod
@@ -118,6 +120,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         group: String = "",
         protocolType: SessionProtocol = .ssh,
         host: String = "",
+        resolvedHostName: String? = nil,
         port: Int = 22,
         username: String = "",
         authMethod: AuthMethod = .privateKey,
@@ -141,6 +144,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         self.group = group
         self.protocolType = protocolType
         self.host = host
+        self.resolvedHostName = resolvedHostName
         self.port = port
         self.username = username
         self.authMethod = authMethod
@@ -166,6 +170,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         case group
         case protocolType
         case host
+        case resolvedHostName
         case port
         case username
         case authMethod
@@ -192,6 +197,7 @@ public struct Session: Identifiable, Codable, Hashable, Sendable {
         self.group = try c.decodeIfPresent(String.self, forKey: .group) ?? ""
         self.protocolType = try c.decodeIfPresent(SessionProtocol.self, forKey: .protocolType) ?? .ssh
         self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        self.resolvedHostName = try c.decodeIfPresent(String.self, forKey: .resolvedHostName)
         self.port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
         self.username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         self.authMethod = try c.decodeIfPresent(AuthMethod.self, forKey: .authMethod) ?? .privateKey
@@ -268,14 +274,26 @@ public struct SessionGroup: Identifiable, Equatable, Sendable {
     }
 }
 
-/// 会话持久化存储（JSON 文件，目录权限 0700，原子写入）。
-public final class SessionStore: Sendable {
+/// 会话持久化存储（JSON 文件，目录权限 0700，原子写入，损坏自动备份防覆盖）。
+public final class SessionStore: @unchecked Sendable {
     private struct FileEnvelope: Codable {
         var version: Int
         var sessions: [Session]
     }
 
+    private struct LossyFileEnvelope: Decodable {
+        var version: Int?
+        var sessions: LossyCodableArray<Session>
+    }
+
     public let fileURL: URL
+    private let lock = NSLock()
+    private var writeLockedFlag = false
+    private var lastCorruptBackupPath: String?
+
+    public var isWriteLocked: Bool {
+        lock.withLock { writeLockedFlag }
+    }
 
     public init(fileURL: URL? = nil) {
         if let fileURL {
@@ -293,32 +311,124 @@ public final class SessionStore: Sendable {
 
     public func load() throws -> [Session] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            lock.withLock {
+                writeLockedFlag = false
+                lastCorruptBackupPath = nil
+            }
             return []
         }
         let data = try Data(contentsOf: fileURL)
         if data.isEmpty {
+            lock.withLock {
+                writeLockedFlag = false
+                lastCorruptBackupPath = nil
+            }
             return []
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let envelope = try decoder.decode(FileEnvelope.self, from: data)
-        return envelope.sessions
+        lock.withLock {
+            writeLockedFlag = false
+            lastCorruptBackupPath = nil
+        }
+        return SafeJSONBackup.deduplicateByID(envelope.sessions).items
+    }
+
+    /// 容错加载会话：若部分条目损坏则备份原文件并保留有效条目；若整体损坏则备份原文件并锁定本次写入防止覆盖清空。
+    public func loadSafely() -> SafeStoreLoadResult<Session> {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            lock.withLock {
+                writeLockedFlag = false
+                lastCorruptBackupPath = nil
+            }
+            return SafeStoreLoadResult(items: [])
+        }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            if data.isEmpty {
+                lock.withLock {
+                    writeLockedFlag = false
+                    lastCorruptBackupPath = nil
+                }
+                return SafeStoreLoadResult(items: [])
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let strict = try? decoder.decode(FileEnvelope.self, from: data) {
+                let dedup = SafeJSONBackup.deduplicateByID(strict.sessions)
+                lock.withLock {
+                    writeLockedFlag = false
+                    lastCorruptBackupPath = nil
+                }
+                let duplicateWarning = dedup.duplicateCount > 0
+                    ? "会话文件存在 \(dedup.duplicateCount) 条重复 ID 记录，已自动保留首次出现项。"
+                    : nil
+                return SafeStoreLoadResult(
+                    items: dedup.items,
+                    droppedCount: dedup.duplicateCount,
+                    warningMessage: duplicateWarning
+                )
+            }
+            let lossy = try decoder.decode(LossyFileEnvelope.self, from: data)
+            let dedup = SafeJSONBackup.deduplicateByID(lossy.sessions.elements)
+            let backupURL = SafeJSONBackup.backupCorruptedFile(at: fileURL)
+            let allDropped = dedup.items.isEmpty && lossy.sessions.droppedCount > 0
+            lock.withLock {
+                writeLockedFlag = allDropped
+                lastCorruptBackupPath = backupURL?.path
+            }
+            let dupSuffix = dedup.duplicateCount > 0 ? "（另已去重 \(dedup.duplicateCount) 条重复 ID）" : ""
+            let msg = allDropped
+                ? "会话文件中全部 \(lossy.sessions.droppedCount) 条记录均损坏，已备份至 \(backupURL?.lastPathComponent ?? "同目录") 并暂停覆盖保存。"
+                : "会话文件存在 \(lossy.sessions.droppedCount) 条损坏记录，已自动跳过并保留其余 \(dedup.items.count) 条\(dupSuffix)（原文件已备份至 \(backupURL?.lastPathComponent ?? "同目录")）。"
+            return SafeStoreLoadResult(
+                items: dedup.items,
+                droppedCount: lossy.sessions.droppedCount + dedup.duplicateCount,
+                backupURL: backupURL,
+                writeLocked: allDropped,
+                warningMessage: msg
+            )
+        } catch {
+            let backupURL = SafeJSONBackup.backupCorruptedFile(at: fileURL)
+            lock.withLock {
+                writeLockedFlag = true
+                lastCorruptBackupPath = backupURL?.path
+            }
+            let backupHint = backupURL.map { "原文件已自动备份至 \($0.path)，" } ?? ""
+            let msg = "会话文件解析失败（\(error.localizedDescription)）。\(backupHint)本次会话已暂停写入以防覆盖原有数据。"
+            return SafeStoreLoadResult(
+                items: [],
+                backupURL: backupURL,
+                writeLocked: true,
+                warningMessage: msg
+            )
+        }
+    }
+
+    public func resetCorruptedAndUnlock() {
+        lock.withLock {
+            if writeLockedFlag {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+            writeLockedFlag = false
+            lastCorruptBackupPath = nil
+        }
     }
 
     public func save(_ sessions: [Session]) throws {
-        let dirURL = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: dirURL,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let envelope = FileEnvelope(version: 1, sessions: sessions)
+        let dedup = SafeJSONBackup.deduplicateByID(sessions).items
+        let envelope = FileEnvelope(version: 1, sessions: dedup)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(envelope)
-        try data.write(to: fileURL, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        try lock.withLock {
+            if writeLockedFlag {
+                throw SafeStorageError.writeLocked(fileName: fileURL.lastPathComponent, backupPath: lastCorruptBackupPath)
+            }
+            try SafeJSONBackup.writePrivateFileAtomically(data: data, to: fileURL, excludeFromBackup: false)
+        }
     }
 
     /// 按分组整理会话：支持大小写不敏感检索、收藏组置顶、空分组归入“未分组”。

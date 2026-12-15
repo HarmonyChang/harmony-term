@@ -65,7 +65,9 @@ public struct TerminalReconnectPolicy: Equatable, Sendable {
         isManuallyClosed: Bool,
         autoReconnectEnabled: Bool,
         hasReceivedUserInput: Bool,
-        secondsSinceLastInput: TimeInterval?
+        secondsSinceLastInput: TimeInterval?,
+        hasEstablishedConnection: Bool = true,
+        fatalDisconnectReason: String? = nil
     ) -> TerminalExitDisposition {
         if isManuallyClosed {
             return .stayDisconnected(
@@ -99,10 +101,26 @@ public struct TerminalReconnectPolicy: Equatable, Sendable {
             return .stayDisconnected(exitCode: exitCode, message: msg, exhaustedRetries: false)
         }
 
+        if let fatalDisconnectReason, !fatalDisconnectReason.isEmpty {
+            return .stayDisconnected(
+                exitCode: exitCode,
+                message: fatalDisconnectReason,
+                exhaustedRetries: false
+            )
+        }
+
         if let code = exitCode, code != 255 {
             return .stayDisconnected(
                 exitCode: code,
                 message: "远端会话已退出（退出码 \(code)）",
+                exhaustedRetries: false
+            )
+        }
+
+        if !hasEstablishedConnection && attemptCount == 0 {
+            return .stayDisconnected(
+                exitCode: exitCode,
+                message: "首次连接未成功建立（退出码 \(exitCode ?? 255)），已停止自动重连以避免重复认证失败",
                 exhaustedRetries: false
             )
         }

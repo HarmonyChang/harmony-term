@@ -51,12 +51,22 @@ final class FileManagerModel {
     private let launchConfigProvider: @MainActor () -> (config: SFTPLaunchConfiguration, askpassToken: String?)?
     private let askpassTicketRevoker: (@MainActor (String, Bool) -> Void)?
     private let onAskpassConnectionSucceeded: (@MainActor (String) -> Void)?
+    private let onAllTransfersFinished: (@MainActor (UUID) -> Void)?
 
     var remoteCurrentPath: String = "/"
-    var remoteEntries: [SFTPDirectoryEntry] = []
-    var remoteFilterText: String = ""
-    var remoteSortField: FileSortField = .name
-    var remoteSortAscending: Bool = true
+    var remoteEntries: [SFTPDirectoryEntry] = [] {
+        didSet { rebuildFilteredRemoteEntries() }
+    }
+    var remoteFilterText: String = "" {
+        didSet { rebuildFilteredRemoteEntries() }
+    }
+    var remoteSortField: FileSortField = .name {
+        didSet { rebuildFilteredRemoteEntries() }
+    }
+    var remoteSortAscending: Bool = true {
+        didSet { rebuildFilteredRemoteEntries() }
+    }
+    private(set) var filteredRemoteEntries: [SFTPDirectoryEntry] = []
     var selectedRemotePaths: Set<String> = []
     var isRemoteLoading: Bool = false
     var isConnected: Bool = false
@@ -65,10 +75,19 @@ final class FileManagerModel {
     var followTerminalDirectory: Bool = true
 
     var localCurrentURL: URL
-    var localEntries: [LocalFileEntry] = []
-    var localFilterText: String = ""
-    var localSortField: FileSortField = .name
-    var localSortAscending: Bool = true
+    var localEntries: [LocalFileEntry] = [] {
+        didSet { rebuildFilteredLocalEntries() }
+    }
+    var localFilterText: String = "" {
+        didSet { rebuildFilteredLocalEntries() }
+    }
+    var localSortField: FileSortField = .name {
+        didSet { rebuildFilteredLocalEntries() }
+    }
+    var localSortAscending: Bool = true {
+        didSet { rebuildFilteredLocalEntries() }
+    }
+    private(set) var filteredLocalEntries: [LocalFileEntry] = []
     var selectedLocalURLs: Set<URL> = []
     var localErrorMessage: String?
 
@@ -77,6 +96,9 @@ final class FileManagerModel {
 
     private var lastAppliedOSC7Path: String?
     private var isConnecting = false
+    private var navigationGeneration: UInt64 = 0
+    private var activeNavigationTask: Task<Void, Never>?
+    private var throttledRefreshTask: Task<Void, Never>?
     private(set) var lastConnectedAskpassToken: String?
 
     var isCurrentlyConnecting: Bool {
@@ -90,7 +112,8 @@ final class FileManagerModel {
         initialConflictPolicy: TransferConflictPolicy = .ask,
         launchConfigProvider: @escaping @MainActor () -> (config: SFTPLaunchConfiguration, askpassToken: String?)?,
         askpassTicketRevoker: (@MainActor (String, Bool) -> Void)? = nil,
-        onAskpassConnectionSucceeded: (@MainActor (String) -> Void)? = nil
+        onAskpassConnectionSucceeded: (@MainActor (String) -> Void)? = nil,
+        onAllTransfersFinished: (@MainActor (UUID) -> Void)? = nil
     ) {
         self.sessionID = sessionID
         self.sessionTitle = sessionTitle
@@ -101,6 +124,7 @@ final class FileManagerModel {
         self.launchConfigProvider = launchConfigProvider
         self.askpassTicketRevoker = askpassTicketRevoker
         self.onAskpassConnectionSucceeded = onAskpassConnectionSucceeded
+        self.onAllTransfersFinished = onAllTransfersFinished
 
         let fm = FileManager.default
         let downloads = fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
@@ -115,12 +139,15 @@ final class FileManagerModel {
             await self.transferEngine.setOnChange { [weak self] items in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    let hadActive = self.hasActiveTransfers
                     let previousCompleted = self.transferItems.filter { $0.status == .completed }.count
                     self.transferItems = items
                     let newCompleted = items.filter { $0.status == .completed }.count
                     if newCompleted > previousCompleted {
-                        self.refreshLocal()
-                        await self.refreshRemote()
+                        self.scheduleThrottledTransferRefresh()
+                    }
+                    if hadActive && !self.hasActiveTransfers {
+                        self.onAllTransfersFinished?(self.sessionID)
                     }
                 }
             }
@@ -139,13 +166,23 @@ final class FileManagerModel {
         transferItems.contains { $0.status.isActive }
     }
 
-    var filteredRemoteEntries: [SFTPDirectoryEntry] {
+    private func scheduleThrottledTransferRefresh() {
+        throttledRefreshTask?.cancel()
+        throttledRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            self.refreshLocal()
+            await self.refreshRemote()
+        }
+    }
+
+    private func rebuildFilteredRemoteEntries() {
         let query = remoteFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
         let matching = query.isEmpty
             ? remoteEntries
             : remoteEntries.filter { $0.name.localizedCaseInsensitiveContains(query) }
 
-        return matching.sorted { lhs, rhs in
+        filteredRemoteEntries = matching.sorted { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory {
                 return lhs.isDirectory && !rhs.isDirectory
             }
@@ -172,13 +209,13 @@ final class FileManagerModel {
         }
     }
 
-    var filteredLocalEntries: [LocalFileEntry] {
+    private func rebuildFilteredLocalEntries() {
         let query = localFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
         let matching = query.isEmpty
             ? localEntries
             : localEntries.filter { $0.name.localizedCaseInsensitiveContains(query) }
 
-        return matching.sorted { lhs, rhs in
+        filteredLocalEntries = matching.sorted { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory {
                 return lhs.isDirectory && !rhs.isDirectory
             }
@@ -251,15 +288,31 @@ final class FileManagerModel {
     }
 
     func disconnect() async {
+        cancelPendingBackgroundTasks()
+        await transferEngine.cancelAll()
         await client.close()
         isConnected = false
         lastConnectedAskpassToken = nil
     }
 
     func disconnectImmediately() {
+        cancelPendingBackgroundTasks()
+        let engine = transferEngine
+        Task.detached(priority: .userInitiated) {
+            await engine.cancelAll(clearHandler: true)
+        }
         client.closeImmediately()
         isConnected = false
         lastConnectedAskpassToken = nil
+    }
+
+    private func cancelPendingBackgroundTasks() {
+        navigationGeneration &+= 1
+        activeNavigationTask?.cancel()
+        activeNavigationTask = nil
+        throttledRefreshTask?.cancel()
+        throttledRefreshTask = nil
+        isRemoteLoading = false
     }
 
     // MARK: - Remote Navigation & CRUD
@@ -268,40 +321,63 @@ final class FileManagerModel {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        isRemoteLoading = true
-        remoteErrorMessage = nil
-        defer { isRemoteLoading = false }
+        // M10: 取消过期导航请求并用代次号丢弃迟到响应，防止慢响应覆盖新目录。
+        activeNavigationTask?.cancel()
+        navigationGeneration &+= 1
+        let currentGen = navigationGeneration
 
-        do {
-            if !isConnected {
-                await connectIfNeeded(navigateToHome: false)
-                guard isConnected else { return }
-            }
-            let candidatePath: String
-            if trimmed == "~" {
-                candidatePath = try await client.realPath(".")
-            } else if trimmed.hasPrefix("~/") {
-                let homePath = try await client.realPath(".")
-                let suffix = String(trimmed.dropFirst(2))
-                candidatePath = suffix.isEmpty ? homePath : SFTPPath.joining(homePath, name: suffix)
-            } else if trimmed.hasPrefix("/") {
-                candidatePath = SFTPPath.normalized(trimmed)
-            } else {
-                candidatePath = SFTPPath.joining(remoteCurrentPath, name: trimmed)
+        let navTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isRemoteLoading = true
+            self.remoteErrorMessage = nil
+            defer {
+                if self.navigationGeneration == currentGen {
+                    self.isRemoteLoading = false
+                }
             }
 
-            let resolved = (try? await client.realPath(candidatePath)) ?? candidatePath
-            let items = try await client.listDirectory(resolved)
-            remoteCurrentPath = resolved
-            remoteEntries = items
-            selectedRemotePaths.removeAll()
-            statVFS = try? await client.statVFS(resolved)
-        } catch {
-            remoteErrorMessage = error.localizedDescription
-            if !client.isConnected {
-                isConnected = false
+            do {
+                if !self.isConnected {
+                    await self.connectIfNeeded(navigateToHome: false)
+                    guard self.isConnected, !Task.isCancelled, self.navigationGeneration == currentGen else { return }
+                }
+                let candidatePath: String
+                if trimmed == "~" {
+                    candidatePath = try await self.client.realPath(".")
+                } else if trimmed.hasPrefix("~/") {
+                    let homePath = try await self.client.realPath(".")
+                    let suffix = String(trimmed.dropFirst(2))
+                    candidatePath = suffix.isEmpty ? homePath : SFTPPath.joining(homePath, name: suffix)
+                } else if trimmed.hasPrefix("/") {
+                    candidatePath = SFTPPath.normalized(trimmed)
+                } else {
+                    candidatePath = SFTPPath.joining(self.remoteCurrentPath, name: trimmed)
+                }
+
+                try Task.checkCancellation()
+                let resolved = (try? await self.client.realPath(candidatePath)) ?? candidatePath
+                try Task.checkCancellation()
+                let items = try await self.client.listDirectory(resolved)
+                guard !Task.isCancelled, self.navigationGeneration == currentGen else { return }
+                self.remoteCurrentPath = resolved
+                self.remoteEntries = items
+                self.selectedRemotePaths.removeAll()
+                let vfs = try? await self.client.statVFS(resolved)
+                if !Task.isCancelled, self.navigationGeneration == currentGen {
+                    self.statVFS = vfs
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.navigationGeneration == currentGen else { return }
+                self.remoteErrorMessage = error.localizedDescription
+                if !self.client.isConnected {
+                    self.isConnected = false
+                }
             }
         }
+        activeNavigationTask = navTask
+        await navTask.value
     }
 
     func navigateRemoteUp() async {
@@ -312,12 +388,18 @@ final class FileManagerModel {
 
     func refreshRemote() async {
         guard isConnected else { return }
+        let expectedGen = navigationGeneration
+        let targetPath = remoteCurrentPath
         do {
-            let items = try await client.listDirectory(remoteCurrentPath)
+            let items = try await client.listDirectory(targetPath)
+            guard navigationGeneration == expectedGen, remoteCurrentPath == targetPath, isConnected else { return }
             remoteEntries = items
-            statVFS = try? await client.statVFS(remoteCurrentPath)
+            let vfs = try? await client.statVFS(targetPath)
+            guard navigationGeneration == expectedGen, remoteCurrentPath == targetPath else { return }
+            statVFS = vfs
             remoteErrorMessage = nil
         } catch {
+            guard navigationGeneration == expectedGen, remoteCurrentPath == targetPath else { return }
             remoteErrorMessage = error.localizedDescription
         }
     }
@@ -430,14 +512,24 @@ final class FileManagerModel {
         return try await client.stat(path)
     }
 
-    func writeRemoteFileInPlace(data: Data, to path: String, permissions: UInt32? = nil) async throws {
+    func writeRemoteFileSafely(
+        data: Data,
+        to path: String,
+        permissions: UInt32? = nil,
+        fallbackBackupData: Data? = nil
+    ) async throws {
         if !isConnected {
             await connectIfNeeded(navigateToHome: false)
         }
         guard isConnected else {
             throw SFTPError.connectionClosed(remoteErrorMessage ?? "SFTP 未连接")
         }
-        try await client.writeInPlace(data: data, to: path, permissions: permissions)
+        try await client.writeFileSafely(
+            data: data,
+            to: path,
+            permissions: permissions,
+            fallbackBackupData: fallbackBackupData
+        )
     }
 
     // MARK: - Local Browsing

@@ -107,18 +107,24 @@ public enum RemoteTextCodec {
     public static let maxEditableBytes = 10 * 1024 * 1024
 
     public static func isBinaryData(_ data: Data) -> Bool {
+        // 先拦截 UTF-32 BOM（FF FE 00 00 必须在 UTF-16 LE 的 FF FE 之前判断，避免误判截断）。
+        if data.starts(with: [0xFF, 0xFE, 0x00, 0x00]) || data.starts(with: [0x00, 0x00, 0xFE, 0xFF]) {
+            return true
+        }
         if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
             return false
         }
-        let sampleCount = min(data.count, 8192)
-        guard sampleCount > 0 else { return false }
+        guard !data.isEmpty else { return false }
 
+        // 全文扫描 NUL 字节，避免前 8KB 为脚本文本但尾部附带二进制负载的自解压文件被 isoLatin1 静默损坏。
+        if data.contains(0x00) {
+            return true
+        }
+
+        let sampleCount = min(data.count, 8192)
         var suspiciousControlCount = 0
         let sample = data.prefix(sampleCount)
         for byte in sample {
-            if byte == 0x00 {
-                return true
-            }
             if byte < 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D && byte != 0x0C && byte != 0x1B {
                 suspiciousControlCount += 1
             }
@@ -129,6 +135,10 @@ public enum RemoteTextCodec {
     public static func decode(_ data: Data, maxBytes: Int = maxEditableBytes) throws -> DecodedTextDocument {
         if data.count > maxBytes {
             throw TextCodecError.fileTooLarge(actualBytes: data.count, maxBytes: maxBytes)
+        }
+
+        if data.starts(with: [0xFF, 0xFE, 0x00, 0x00]) || data.starts(with: [0x00, 0x00, 0xFE, 0xFF]) {
+            throw TextCodecError.binaryFileDetected
         }
 
         let (bomEncoding, hasBOM, payload) = extractBOM(from: data)
@@ -211,6 +221,9 @@ public enum RemoteTextCodec {
     }
 
     private static func extractBOM(from data: Data) -> (encoding: TextFileEncoding?, hasBOM: Bool, payload: Data) {
+        if data.starts(with: [0xFF, 0xFE, 0x00, 0x00]) || data.starts(with: [0x00, 0x00, 0xFE, 0xFF]) {
+            return (nil, false, data)
+        }
         if data.starts(with: [0xEF, 0xBB, 0xBF]) {
             return (.utf8, true, data.dropFirst(3))
         }
@@ -228,21 +241,22 @@ public enum RemoteTextCodec {
         var lfCount = 0
         var crCount = 0
 
-        let scalars = Array(text.unicodeScalars)
-        var idx = 0
-        while idx < scalars.count {
+        let scalars = text.unicodeScalars
+        var idx = scalars.startIndex
+        while idx < scalars.endIndex {
             let scalar = scalars[idx]
+            let nextIdx = scalars.index(after: idx)
             if scalar == "\r" {
-                if idx + 1 < scalars.count && scalars[idx + 1] == "\n" {
+                if nextIdx < scalars.endIndex && scalars[nextIdx] == "\n" {
                     crlfCount += 1
-                    idx += 2
+                    idx = scalars.index(after: nextIdx)
                     continue
                 }
                 crCount += 1
             } else if scalar == "\n" {
                 lfCount += 1
             }
-            idx += 1
+            idx = nextIdx
         }
 
         if crlfCount > 0 && crlfCount >= lfCount && crlfCount >= crCount {

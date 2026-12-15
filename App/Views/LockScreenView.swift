@@ -26,7 +26,9 @@ struct LockScreenOverlayView: View {
         let p = themeManager.palette
 
         ZStack {
-            p.bg.swiftUIColor.opacity(0.65)
+            Rectangle()
+                .fill(.ultraThickMaterial)
+                .overlay(p.bg.swiftUIColor.opacity(0.92))
                 .ignoresSafeArea()
 
             VStack(spacing: 18) {
@@ -93,6 +95,8 @@ struct LockScreenOverlayView: View {
                         Task {
                             do {
                                 try await appState.unlockWithTouchID()
+                            } catch let bioErr as BiometricUnlockError where bioErr.isUserCancelled {
+                                errorMessage = nil
                             } catch {
                                 errorMessage = error.localizedDescription
                             }
@@ -148,13 +152,7 @@ struct LockScreenOverlayView: View {
             }
             .padding(28)
             .frame(width: 360)
-            .background(p.glass.swiftUIColor)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(p.glassBorder.swiftUIColor, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .adaptiveGlassSurface(palette: p, cornerRadius: HTRadius.window)
             .shadow(color: p.bg.swiftUIColor.opacity(0.55), radius: 28, y: 12)
         }
         .onAppear {
@@ -283,8 +281,7 @@ struct MasterPasswordSheetView: View {
                     submit()
                 }
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
             }
         }
         .padding(22)
@@ -334,7 +331,7 @@ struct MasterPasswordSheetView: View {
                     Button {
                         copyRecoveryKey(key)
                     } label: {
-                        Label(copiedFeedback ? "已复制到剪贴板" : "复制恢复密钥", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                        Label(copiedFeedback ? "已复制（60 秒后自动清空）" : "复制恢复密钥", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(.bordered)
                     .pointingHandCursor()
@@ -367,7 +364,6 @@ struct MasterPasswordSheetView: View {
                 .toggleStyle(.checkbox)
                 .font(themeManager.uiFont(sizeOffset: -1))
                 .foregroundStyle(p.text.swiftUIColor)
-                .pointingHandCursor()
 
             HStack {
                 Spacer()
@@ -376,9 +372,8 @@ struct MasterPasswordSheetView: View {
                     dismiss()
                     appState.requestFocusActiveTerminal()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 .keyboardShortcut(.defaultAction)
-                .pointingHandCursor()
                 .disabled(!hasConfirmedSavedKey)
             }
         }
@@ -577,9 +572,21 @@ struct MasterPasswordSheetView: View {
     }
 
     private func copyRecoveryKey(_ key: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(key, forType: .string)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(key, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        pb.writeObjects([item])
+        let expectedChangeCount = pb.changeCount
         copiedFeedback = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(60))
+            if NSPasteboard.general.changeCount == expectedChangeCount {
+                NSPasteboard.general.clearContents()
+            }
+        }
     }
 
     private func exportRecoveryKeyToFile(_ key: String) {
@@ -602,19 +609,11 @@ struct MasterPasswordSheetView: View {
         2. 请妥善保管在加密密码管理器或安全离线位置，切勿泄露给他人。
         """
         let data = Data(content.utf8)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: url.path) {
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        do {
+            try SafeJSONBackup.writePrivateFileAtomically(data: data, to: url, excludeFromBackup: true)
+            exportStatusMessage = "已安全导出到：\(url.lastPathComponent)（权限 0600，已排除 Time Machine）"
+        } catch {
+            errorMessage = "导出恢复密钥失败：\(error.localizedDescription)"
         }
-        guard fm.createFile(
-            atPath: url.path,
-            contents: data,
-            attributes: [.posixPermissions: 0o600]
-        ) else {
-            errorMessage = "导出恢复密钥失败：无法写入文件 \(url.lastPathComponent)"
-            return
-        }
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        exportStatusMessage = "已安全导出到：\(url.lastPathComponent)（权限 0600）"
     }
 }

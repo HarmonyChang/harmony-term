@@ -2,9 +2,10 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// 控制 socket 短路径生成与目录管理（严格遵守 macOS 104 字节路径上限）。
+/// 控制 socket 短路径生成与目录管理（严格遵守 macOS 104 字节路径上限，并预留 OpenSSH 临时后缀余量）。
 public enum ControlPathManager {
-    public static let maxSocketPathBytes = 96
+    /// macOS `sockaddr_un.sun_path` 上限 104 字节（含 NUL），OpenSSH ControlMaster 绑定临时后缀 `.` + 16 字符共 17 字节，安全上限为 86 字节。
+    public static let maxSocketPathBytes = 86
 
     public static func defaultControlDirectory(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         homeDirectory
@@ -12,41 +13,104 @@ public enum ControlPathManager {
             .appendingPathComponent("cm", isDirectory: true)
     }
 
-    /// 为指定会话生成确定性短控制路径，并按需创建 0700 目录。
+    /// 校验并返回安全的 Unix socket 存放目录（优先 `preferred`，超长时尝试 macOS 用户独占临时目录，兜底 `/tmp/ht-<uid>` 并通过 `lstat` 严格校验属主与 0700 权限、拒绝符号链接）。
+    public static func resolveSafeSocketDirectory(
+        preferred: URL,
+        fileName: String,
+        ensureDirectory: Bool = true
+    ) throws -> URL {
+        let preferredPath = preferred.appendingPathComponent(fileName, isDirectory: false).path
+        if preferredPath.utf8.count <= maxSocketPathBytes {
+            if ensureDirectory {
+                try ensurePrivateDirectory(preferred)
+            }
+            return preferred
+        }
+
+        if let darwinTemp = darwinUserTempDirectory() {
+            let candidateDir = darwinTemp.appendingPathComponent("ht", isDirectory: true)
+            let candidatePath = candidateDir.appendingPathComponent(fileName, isDirectory: false).path
+            if candidatePath.utf8.count <= maxSocketPathBytes {
+                if ensureDirectory {
+                    try ensurePrivateDirectory(candidateDir)
+                }
+                return candidateDir
+            }
+        }
+
+        let fallbackDir = URL(fileURLWithPath: "/tmp/ht-\(getuid())", isDirectory: true)
+        if ensureDirectory {
+            try ensurePrivateDirectory(fallbackDir)
+        }
+        return fallbackDir
+    }
+
+    /// 通过 `mkdir` + `lstat` 校验目标目录为当前用户独占且权限严格为 0700 的真实目录（拒绝符号链接或他人预建目录）。
+    public static func ensurePrivateDirectory(_ directory: URL) throws {
+        let path = directory.path
+        var st = Darwin.stat()
+        if Darwin.lstat(path, &st) != 0 {
+            if errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            guard Darwin.lstat(path, &st) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+
+        let fileType = st.st_mode & S_IFMT
+        guard fileType == S_IFDIR else {
+            throw POSIXError(.ENOTDIR)
+        }
+        guard st.st_uid == getuid() else {
+            throw POSIXError(.EACCES)
+        }
+        if (st.st_mode & 0o777) != 0o700 {
+            guard Darwin.chmod(path, 0o700) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+            }
+            guard Darwin.lstat(path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFDIR,
+                  st.st_uid == getuid(),
+                  (st.st_mode & 0o777) == 0o700 else {
+                throw POSIXError(.EACCES)
+            }
+        }
+    }
+
+    public static func darwinUserTempDirectory() -> URL? {
+        let len = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard len > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: len)
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, len) == len else { return nil }
+        let raw = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard !raw.isEmpty else { return nil }
+        return URL(fileURLWithPath: raw, isDirectory: true)
+    }
+
+    /// 为指定会话生成确定性短控制路径，并按需创建经安全校验的 0700 目录。
     public static func socketPath(
         for session: Session,
         baseDirectory: URL? = nil,
         ensureDirectory: Bool = true
     ) throws -> String {
         let trimmedJump = session.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let seed = trimmedJump.isEmpty
-            ? "\(session.id.uuidString)|\(session.username)@\(session.host):\(session.port)"
-            : "\(session.id.uuidString)|\(session.username)@\(session.host):\(session.port)|\(trimmedJump)"
+        let seed = "\(session.id.uuidString)|\(session.username)@\(session.host):\(session.port)|\(trimmedJump)|\(session.hostKeyPolicy.rawValue)"
         let digest = SHA256.hash(data: Data(seed.utf8))
         let hex16 = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
         let fileName = "ht-\(hex16).sock"
 
         let preferredDir = baseDirectory ?? defaultControlDirectory()
-        let preferredPath = preferredDir.appendingPathComponent(fileName, isDirectory: false).path
-        let chosenDir: URL
-        if preferredPath.utf8.count <= maxSocketPathBytes {
-            chosenDir = preferredDir
-        } else {
-            chosenDir = URL(fileURLWithPath: "/tmp/ht-\(getuid())", isDirectory: true)
-        }
-
-        if ensureDirectory {
-            try FileManager.default.createDirectory(
-                at: chosenDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o700],
-                ofItemAtPath: chosenDir.path
-            )
-        }
-
+        let chosenDir = try resolveSafeSocketDirectory(
+            preferred: preferredDir,
+            fileName: fileName,
+            ensureDirectory: ensureDirectory
+        )
         return chosenDir.appendingPathComponent(fileName, isDirectory: false).path
     }
 }
@@ -102,6 +166,7 @@ public enum SSHCommandError: Error, LocalizedError, Equatable, Sendable {
     case invalidHost
     case invalidUsername
     case invalidProxyJump
+    case invalidPort
 
     public var errorDescription: String? {
         switch self {
@@ -111,6 +176,8 @@ public enum SSHCommandError: Error, LocalizedError, Equatable, Sendable {
             return "用户名无效：不能以 - 开头且不能包含空白或控制字符"
         case .invalidProxyJump:
             return "跳板机 ProxyJump 无效：不能以 - 开头且不能包含空白或控制字符"
+        case .invalidPort:
+            return "端口无效：必须在 1 ~ 65535 之间"
         }
     }
 }
@@ -302,16 +369,22 @@ public enum SSHCommandBuilder {
             throw SSHCommandError.invalidProxyJump
         }
 
+        guard (1 ... 65535).contains(session.port) else {
+            throw SSHCommandError.invalidPort
+        }
+
         let controlSocket = try ControlPathManager.socketPath(
             for: session,
             baseDirectory: controlDirectory,
             ensureDirectory: ensureControlDirectory
         )
         let keepAlive = session.keepAlive ?? defaultKeepAlive
+        let connectTimeout = normalizedNonEmpty(session.proxyJump) != nil ? 60 : 15
         var args: [String] = [
             "-o", "ControlMaster=auto",
             "-S", controlSocket,
             "-o", keepAlive.controlPersistSeconds > 0 ? "ControlPersist=\(keepAlive.controlPersistSeconds)s" : "ControlPersist=no",
+            "-o", "ConnectTimeout=\(connectTimeout)",
             "-o", "IPQoS=none",
         ]
 
@@ -345,7 +418,8 @@ public enum SSHCommandBuilder {
             args += ["-p", "\(session.port)"]
         }
 
-        if let identity = expandTilde(session.identityFilePath, homePath: homePath) {
+        if session.authMethod != .password,
+           let identity = expandTilde(session.identityFilePath, homePath: homePath) {
             args += ["-i", identity]
             if session.authMethod == .privateKey {
                 args += ["-o", "IdentitiesOnly=yes"]

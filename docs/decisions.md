@@ -15,19 +15,19 @@
 | D02 | 2026-11-26 | 名称 | 仓库 / 目录 `harmony-term`，软件名 HarmonyTerm | 确定项目与产物统一命名 |
 | D03 | 2026-11-26 | 平台 | 仅 Apple Silicon（`arm64`），最低 macOS 26 | 聚焦原生 Apple Silicon 性能与 macOS 26 现代界面特性 |
 | D04 | 2026-11-26 | 技术栈 | Swift + SwiftUI，性能敏感部分用 AppKit | 放弃 Tauri / Electron：跨平台非目标，原生性能和系统集成更好 |
-| D05 | 2026-11-26 | SSH 实现 | 调用系统 OpenSSH（`/usr/bin/ssh`），使用 `-o ControlMaster=auto`（或独立 `ssh -M -N` 主连接）复用连接，登记活动 `ControlPath` 并在退出前检测存活 socket（存在活跃连接时弹窗确认），确认后同步执行 `ssh -S <ctl> -O exit` 与进程清理（2026-11-27 更新） | 完整兼容 `~/.ssh/config`、agent、ProxyJump、各类密钥和 2FA，避免多标签或 `ControlPersist` 下 `-M` 冲突与退出后后台进程残留；放弃 Citadel（算法与认证覆盖不足）和 libssh2（C 桥接成本高） |
+| D05 | 2026-11-26 | SSH 实现 | 调用系统 OpenSSH（`/usr/bin/ssh`），使用 `-o ControlMaster=auto`（或独立 `ssh -M -N` 主连接）复用连接，控制 socket 优先落于 `~/.harmony-term/cm/`（路径超 86 字节时回退 macOS 用户独占临时目录 `confstr(_CS_DARWIN_USER_TEMP_DIR)`，经 `lstat` 严格校验非软链/`0700`），直连 `ConnectTimeout=15`、`ProxyJump` 放宽至 `60` 秒；退出前异步检测存活 socket 并于确认后并发执行 `ssh -S <ctl> -O exit` 清理（2026-12-15 更新） | 完整兼容 `~/.ssh/config`、agent、ProxyJump、各类密钥和 2FA，避免多标签冲突、路径超长截断与退出后后台进程残留；放弃 Citadel 与 libssh2 |
 | D06 | 2026-11-26 | SFTP 实现 | 自实现 SFTP v3 客户端，跑在 `ssh -S <ctl> -s sftp` 的 stdio 上 | 与终端共用一条连接、只认证一次；协议文档完整 |
 | D07 | 2026-11-26 | 终端仿真 | SwiftTerm（MIT，持续维护） | 成熟、原生 AppKit 前端，已被多款商业 SSH 客户端使用 |
 | D08 | 2026-11-26 | 第三方依赖 | 直接依赖仅 SwiftTerm（锁定 `1.99.4`）；加密、SFTP、编辑器用系统框架实现 | 降低维护和供应链风险（SwiftPM 会解析 SwiftTerm 的间接包） |
 | D09 | 2026-11-26 | 编辑器 | 基于系统 `NSTextView` 自行实现 | 满足改配置、脚本的需求；放弃 CodeEditSourceEditor（依赖较重） |
-| D10 | 2026-11-26 | 凭据保护与认证 | 保险库采用 PBKDF2-SHA256（600,000 次迭代，每次写入生成新随机 salt 与 nonce）+ AES-GCM 加密，并提供重置凭据保险库（清空密码、保留会话配置）；认证采用方案 A，askpass helper 统一充当认证桥，处理 `SSH_ASKPASS_PROMPT=confirm`（原生指纹弹窗）、已保存凭据首次自动填入、未保存 / 失败 / 2FA 原生输入窗（支持勾选保存），仅通过环境变量传短期随机 token，Unix socket 服务端用 `getpeereid()` 校验同用户；锁屏采用“启动不锁屏（保险库初始锁定）、开启全局锁时连接新远程服务器与弹出文件管理窗口按需解锁、支持在设置中自选自动锁定时间（5 / 10 / 20 / 30 分钟或不锁定，默认 5 分钟）、锁定时同时遮挡主窗口与独立双栏 SFTP 窗口并保持连接不断”；密码输入框通过 `NoAutoFillSecureField`（私有 Selector 加 `responds(to:)` 保护）抑制系统悬浮气泡（2026-11-27 更新） | 兼顾首次保存、指纹确认、可调解锁频率与安全防死循环；密码不经过命令行参数、环境变量或明文文件；私有 Selector 仅面向直接分发构建，如未来上架 App Store 需替换 |
+| D10 | 2026-11-26 | 凭据保护与认证 | 保险库采用 PBKDF2-SHA256（600,000 次迭代）+ AES-GCM 双层密钥封装（`HTV2`，兼容 `HTV1` 升级，支持一次性恢复密钥且复制带 Concealed/Transient 标记 60 秒自动清空，保险库与备份均排除 Time Machine）；重置与备份覆盖恢复统一收口于「设置 → 安全」，强要求当前主密码或 macOS 系统身份验证并清场断开全部活动连接与后台 Socket 防绕过，自动归档原密文至 `vault-backups/*.bin.bak`；认证采用内嵌 `harmony-askpass` 守护桥，校验 `getpeereid()` 同用户、短期 token 与目标主机/用户归属防跳板机串密；锁屏期间遮蔽并禁用全部窗口与菜单快捷键并保持后台连接不断；密码框通过 `NoAutoFillSecureField` 抑制系统悬浮气泡（2026-12-15 更新） | 兼顾首次保存、指纹确认、无损找回、防绕过与防死循环；密码不经过命令行参数、环境变量或明文文件；私有 Selector 仅面向直接分发构建，如未来上架 App Store 需替换 |
 | D11 | 2026-11-26 | Touch ID | 支持 Touch ID 快速解屏，作为主密码解锁的可选增强 | 本地签名下使用纯内存临时密封密钥与 `LAContext` 校验，安全边界独立于 Keychain |
 | D12 | 2026-11-26 | 保活 | `ServerAliveInterval=30`、`ServerAliveCountMax=4`、`ControlPersist`、断线自动重连、禁止 App Nap、可选“防闲置”输入 | 覆盖 NAT / 防火墙空闲回收、睡眠唤醒和换网络；服务器 `TMOUT` 需“防闲置”按会话开启 |
 | D13 | 2026-11-26 | 文件管理形态 | 样式 A（停靠在会话标签内）为主，可一键弹出样式 B（独立双栏窗口），共用连接和传输队列 | 兼顾“边敲命令边传文件”和经典双栏批量操作 |
-| D14 | 2026-11-26 | 主题 | 内置 4 套主题：极光青（默认）、星夜紫、琥珀、石墨；设置中可切换 | 提供多套差异化配色方案；极光青兼具终端辨识度与可读性 |
+| D14 | 2026-11-26 | 主题 | 内置 8 套主题 × 深浅色适配（共 16 套调色板，全部满足 WCAG AA ≥ 4.5:1 对比度）：极光青 Aurora（默认）、星夜紫 Nebula、琥珀 Ember、石墨 Graphite，以及 4 套低疲劳护眼主题（经典暗灰 One、北欧灰蓝 Nord、柔雾蓝紫 Catppuccin、护眼暖灰 Gruvbox）（2026-12-15 更新） | 兼顾默认高辨识度与长时间运维阅读舒适度 |
 | D15 | 2026-11-26 | 明暗模式 | 默认跟随系统切换，支持手动固定深色或浅色 | 兼顾系统观感同步与个人偏好固定 |
-| D16 | 2026-11-26 | Logo | 采用 F1 系列（提示符 `>_` 的下划线化为波形，扁平科技风），4 套配色对应 4 套主题；Dock 图标跟随当前主题，默认极光青 | 矢量重绘适配 macOS 26 图标分层规范并保持多主题视觉统一 |
-| D17 | 2026-11-26 | 会话迁移 | 导入 WindTerm `user.sessions` 与 `~/.ssh/config`；OneKey 密码不迁移；缺用户名的 SSH 会话在导入向导提示补填并标“待补全”；新增主机指纹策略（首次信任 / 严格 / 忽略，默认首次信任）并映射 `ssh.verifyServerFingerprint`；保留 `session.keepAlive` 与未分组；内置默认本地壳配置默认不勾选 | OneKey 为加密存储，不尝试解密；平滑迁移常见外部会话格式 |
+| D16 | 2026-11-26 | Logo | 采用 F1 系列（提示符 `>_` 的下划线化为波形，扁平科技风），8 套配色对应 8 套主题；Dock 图标跟随当前主题，默认极光青（2026-12-15 更新） | 矢量重绘适配 macOS 26 图标分层规范并保持多主题视觉统一 |
+| D17 | 2026-11-26 | 会话迁移 | 导入 WindTerm `user.sessions`（支持 UTF-8 BOM 与 JSON5）与 `~/.ssh/config`（限制 `Include` 于 `~/.ssh/`、遵守首匹配优胜并保留别名）；OneKey 密码不迁移；缺用户名的 SSH 会话在导入向导提示补填并标“待补全”；导入前校验 SSH 参数合法性，关闭指纹校验项安全映射为「首次信任」并提示警告；外部本地 Shell 命令默认不勾选且明示完整路径与参数（2026-12-15 更新） | OneKey 为加密存储，不尝试解密；平滑迁移常见外部会话格式同时守住安全底线 |
 | D18 | 2026-11-26 | 分发与开源 | 公开仓库已在 GitHub 创建：`https://github.com/HarmonyChang/harmony-term.git`（已在 GitHub 设置 `LICENSE`）；应用签名仍采用 Sign to Run Locally 本地签名、不公证；应用内版本检查与仓库链接固定指向 `HarmonyChang/harmony-term`（2026-11-27 更新） | 固定公开开源地址与更新检查来源，开箱即可检查 GitHub Releases |
 | D19 | 2026-11-26 | Git | 默认分支 `main`；保持提交历史清晰可追踪；所有 `commit` / `push` 须经明确指示后执行（2026-11-27 更新） | 遵循标准开源仓库维护与安全操作规范 |
 | D20 | 2026-11-26 | 测试策略 | 真实服务器验收在 M6；开发期允许在 `.tmp/` 下启动仅监听 `127.0.0.1` 高端口的用户态临时测试 `sshd` 与 `/usr/libexec/sftp-server`；测试类仅保留于本地验证，不提交至公开 Git 仓库（`Packages/HarmonyTermCore/Tests/` 已写入 `.gitignore`）（2026-11-27 更新） | 避免开发期影响真实服务器同时确保公开仓库精简干净 |

@@ -9,6 +9,8 @@ public enum AskpassPromptKind: String, Codable, Equatable, Sendable {
     case keyPassphrase
     case password
     case twoFactor
+    /// 未知或非标准登录凭据提示（如 FIDO PIN、PKCS#11 PIN、改密旧密码等），强制人工交互且不自动填充、不保存。
+    case interactive
 }
 
 /// askpass helper 发送给主应用的请求。
@@ -83,8 +85,29 @@ public struct AskpassInteractiveAnswer: Sendable {
     }
 }
 
-/// 提示语分类器。
+/// 提示语分类与目标主机解析器（白名单匹配密码提示，防止跳板机串密与非登录提示误填）。
 public enum AskpassPromptClassifier {
+    private static func containsWholeWord(_ text: String, word: String) -> Bool {
+        var searchRange = text.startIndex ..< text.endIndex
+        while let range = text.range(of: word, range: searchRange) {
+            let leftOK: Bool = {
+                guard range.lowerBound > text.startIndex else { return true }
+                let prev = text[text.index(before: range.lowerBound)]
+                return !prev.isLetter && !prev.isNumber && prev != "-" && prev != "_"
+            }()
+            let rightOK: Bool = {
+                guard range.upperBound < text.endIndex else { return true }
+                let next = text[range.upperBound]
+                return !next.isLetter && !next.isNumber && next != "-" && next != "_"
+            }()
+            if leftOK && rightOK {
+                return true
+            }
+            searchRange = range.upperBound ..< text.endIndex
+        }
+        return false
+    }
+
     public static func classify(prompt: String, promptMode: String?) -> AskpassPromptKind {
         let mode = promptMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if mode == "confirm" {
@@ -93,7 +116,8 @@ public enum AskpassPromptClassifier {
         if mode == "none" {
             return .notice
         }
-        let lower = prompt.lowercased()
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
         if lower.contains("(yes/no") || lower.contains("are you sure you want to continue connecting") {
             return .confirm
         }
@@ -102,12 +126,150 @@ public enum AskpassPromptClassifier {
         }
         if lower.contains("verification code")
             || lower.contains("one-time")
-            || lower.contains("otp")
+            || containsWholeWord(lower, word: "otp")
             || lower.contains("authenticator")
-            || lower.contains("2fa") {
+            || containsWholeWord(lower, word: "2fa")
+            || containsWholeWord(lower, word: "totp") {
             return .twoFactor
         }
-        return .password
+        // 明确排除非 SSH 登录密码的敏感提示（FIDO/PKCS#11 PIN、改密流程等）
+        let nonLoginKeywords = [
+            "enter pin", "pin for", "pkcs#11", "pkcs11", "fido", "security key", "token pin",
+            "old password", "current password", "new password", "retype", "confirm password",
+            "unix password",
+        ]
+        if nonLoginKeywords.contains(where: { lower.contains($0) }) {
+            return .interactive
+        }
+        // 白名单匹配标准 OpenSSH 登录密码提示
+        let isStandardPasswordPrompt = lower == "password:"
+            || lower == "password"
+            || lower.hasSuffix("'s password:")
+            || lower.hasSuffix(" password:")
+            || lower.contains("password for ")
+            || (lower.hasPrefix("(") && lower.contains("@") && lower.hasSuffix("password:"))
+        if isStandardPasswordPrompt {
+            return .password
+        }
+        return .interactive
+    }
+
+    /// 规范化从提示语中截取的裸主机字符串（兼容 IPv4、域名、带端口号 `host:22` 以及不带括号的 IPv6 地址如 `2001:db8::1`）。
+    private static func normalizeExtractedHost(_ raw: String) -> String? {
+        var cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]'\"() \t\r\n"))
+        while cleaned.hasSuffix(":") {
+            cleaned.removeLast()
+        }
+        guard !cleaned.isEmpty else { return nil }
+
+        // 仅当存在单个冒号且冒号后为纯数字端口（如 host:2222）时剥离端口；多个冒号说明是裸 IPv6 地址，完整保留。
+        let colonIndices = cleaned.indices.filter { cleaned[$0] == ":" }
+        if colonIndices.count == 1, let idx = colonIndices.first {
+            let portPart = cleaned[cleaned.index(after: idx)...]
+            if !portPart.isEmpty && portPart.allSatisfy(\.isNumber) {
+                cleaned = String(cleaned[..<idx])
+            }
+        }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "[]'\"() "))
+        return cleaned.isEmpty ? nil : cleaned.lowercased()
+    }
+
+    /// 从 OpenSSH 密码提示语中同时提取目标用户名（若存在）与主机名/IP（取最后一个 `@`，兼容含 `@` 的用户名与裸 IPv6）。
+    public static func extractTargetUserAndHost(from prompt: String) -> (user: String?, host: String)? {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 优先匹配 `user@host` 形式（取最后一个 `@`，支持带括号及裸 IPv6）
+        if let atRange = trimmed.range(of: "@", options: .backwards) {
+            let beforeAt = trimmed[..<atRange.lowerBound]
+            let userToken: String = {
+                var raw = String(beforeAt)
+                let lowerRaw = raw.lowercased()
+                if let pf = lowerRaw.range(of: "password for ", options: .backwards) {
+                    let start = raw.index(raw.startIndex, offsetBy: lowerRaw.distance(from: lowerRaw.startIndex, to: pf.upperBound))
+                    raw = String(raw[start...])
+                } else if let spaceIdx = raw.lastIndex(where: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }) {
+                    raw = String(raw[raw.index(after: spaceIdx)...])
+                }
+                return raw.trimmingCharacters(in: CharacterSet(charactersIn: "('\" \t\r\n"))
+            }()
+
+            let afterAt = trimmed[atRange.upperBound...]
+            var rawHost = ""
+            if afterAt.first == "[" {
+                if let closeIdx = afterAt.firstIndex(of: "]") {
+                    rawHost = String(afterAt[afterAt.index(after: afterAt.startIndex) ..< closeIdx])
+                }
+            } else {
+                for ch in afterAt {
+                    if ch == "'" || ch == ")" || ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\"" {
+                        break
+                    }
+                    rawHost.append(ch)
+                }
+            }
+            if let normalized = normalizeExtractedHost(rawHost) {
+                return (userToken.isEmpty ? nil : userToken, normalized)
+            }
+        }
+
+        // 兼容 `Password for host:`（无 `user@` 前缀）
+        let lower = trimmed.lowercased()
+        if let range = lower.range(of: "password for ") {
+            let suffixStart = trimmed.index(trimmed.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: range.upperBound))
+            let tail = trimmed[suffixStart...].trimmingCharacters(in: CharacterSet(charactersIn: "'\" "))
+            var rawHost = ""
+            if tail.first == "[" {
+                if let closeIdx = tail.firstIndex(of: "]") {
+                    rawHost = String(tail[tail.index(after: tail.startIndex) ..< closeIdx])
+                }
+            } else {
+                for ch in tail {
+                    if ch == "'" || ch == "\"" || ch == " " || ch == "\t" || ch == ")" || ch == "\n" || ch == "\r" {
+                        break
+                    }
+                    rawHost.append(ch)
+                }
+            }
+            if let normalized = normalizeExtractedHost(rawHost) {
+                return (nil, normalized)
+            }
+        }
+
+        return nil
+    }
+
+    /// 从 OpenSSH 密码提示语中提取目标主机名/IP（如 `user@host's password:`、`user@2001:db8::1's password:`、`Password for user@host:`、`(user@host) Password:`）。
+    public static func extractTargetHost(from prompt: String) -> String? {
+        extractTargetUserAndHost(from: prompt)?.host
+    }
+
+    /// 判定该密码提示是否明确归属于当前会话的目标主机与用户（ProxyJump 场景要求严格匹配目标主机或已知解析 HostName，防止把目标机密码喂给跳板机）。
+    public static func doesPasswordPromptMatchSession(prompt: String, session: Session) -> Bool {
+        let normalizedSessionHost = session.host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        guard !normalizedSessionHost.isEmpty else { return false }
+
+        let normalizedResolvedHost = session.resolvedHostName?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+
+        let hasProxyJump = !(session.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard let extracted = extractTargetUserAndHost(from: prompt) else {
+            return !hasProxyJump
+        }
+        let hostMatches = extracted.host == normalizedSessionHost
+            || (normalizedResolvedHost.map { !$0.isEmpty && extracted.host == $0 } ?? false)
+        guard hostMatches else { return false }
+
+        let trimmedSessionUser = session.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSessionUser.isEmpty, let extractedUser = extracted.user, !extractedUser.isEmpty {
+            return extractedUser == trimmedSessionUser
+        }
+        return true
     }
 }
 
@@ -139,7 +301,10 @@ public final class AskpassBridgeServer: @unchecked Sendable {
         var autoFillPassphraseUsed: Bool = false
     }
 
-    public private(set) var socketPath: String?
+    private var _socketPath: String?
+    public var socketPath: String? {
+        lock.withLock { _socketPath }
+    }
 
     private let vault: CredentialVault
     private let baseDirectory: URL?
@@ -148,7 +313,15 @@ public final class AskpassBridgeServer: @unchecked Sendable {
     private let acceptQueue = DispatchQueue(label: "com.harmonychang.harmonyterm.askpass.accept")
     private let workerQueue = DispatchQueue(label: "com.harmonychang.harmonyterm.askpass.worker", attributes: .concurrent)
 
+    private final class WeakServerRef: @unchecked Sendable {
+        weak var value: AskpassBridgeServer?
+        init(_ value: AskpassBridgeServer) {
+            self.value = value
+        }
+    }
+
     private var listenFD: Int32 = -1
+    private var wakeWriteFD: Int32 = -1
     private var running = false
     private var tickets: [String: TicketState] = [:]
 
@@ -191,8 +364,8 @@ public final class AskpassBridgeServer: @unchecked Sendable {
     @discardableResult
     public func start() throws -> String {
         try lock.withLock {
-            if running, let socketPath {
-                return socketPath
+            if running, let currentPath = _socketPath {
+                return currentPath
             }
             let path = try makeSocketPath()
             if FileManager.default.fileExists(atPath: path) {
@@ -236,33 +409,63 @@ public final class AskpassBridgeServer: @unchecked Sendable {
                 throw POSIXError(err)
             }
 
+            var wakePipe: [Int32] = [-1, -1]
+            guard Darwin.pipe(&wakePipe) == 0 else {
+                let err = POSIXErrorCode(rawValue: errno) ?? .EIO
+                close(fd)
+                try? FileManager.default.removeItem(atPath: path)
+                throw POSIXError(err)
+            }
+            let wakeReadFD = wakePipe[0]
+            let wakeWrite = wakePipe[1]
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(wakeReadFD, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(wakeWrite, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(wakeReadFD, F_SETFL, O_NONBLOCK)
+            _ = fcntl(wakeWrite, F_SETFL, O_NONBLOCK)
+
             listenFD = fd
-            socketPath = path
+            wakeWriteFD = wakeWrite
+            _socketPath = path
             running = true
 
-            acceptQueue.async { [weak self] in
-                self?.runAcceptLoop(listenFD: fd)
+            let weakOwner = WeakServerRef(self)
+            acceptQueue.async {
+                defer {
+                    Darwin.close(fd)
+                    Darwin.close(wakeReadFD)
+                }
+                Self.runAcceptLoop(ownerRef: weakOwner, listenFD: fd, wakeReadFD: wakeReadFD)
             }
             return path
         }
     }
 
-    /// 停止服务端、关闭 socket 并清理文件与全部 ticket。
+    /// 停止服务端、唤醒 accept 循环由其单点关闭 listenFD，并清理 socket 文件与全部 ticket（消除并发 close/accept FD 复用竞态）。
     public func stop() {
-        let (fdToClose, pathToRemove): (Int32, String?) = lock.withLock {
+        let (wakeToClose, pathToRemove): (Int32, String?) = lock.withLock {
             running = false
             tickets.removeAll()
-            let fd = listenFD
-            let path = socketPath
+            let wake = wakeWriteFD
+            let path = _socketPath
             listenFD = -1
-            socketPath = nil
-            return (fd, path)
+            wakeWriteFD = -1
+            _socketPath = nil
+            return (wake, path)
         }
-        if fdToClose >= 0 {
-            close(fdToClose)
+        if wakeToClose >= 0 {
+            var byte: UInt8 = 1
+            _ = Darwin.write(wakeToClose, &byte, 1)
+            Darwin.close(wakeToClose)
         }
         if let pathToRemove, FileManager.default.fileExists(atPath: pathToRemove) {
             try? FileManager.default.removeItem(atPath: pathToRemove)
+        }
+    }
+
+    private func pruneExpiredTicketsLocked(now: Date) {
+        tickets = tickets.filter { _, state in
+            state.expiresAt > now && state.remainingRequests > 0
         }
     }
 
@@ -273,14 +476,20 @@ public final class AskpassBridgeServer: @unchecked Sendable {
         maxRequests: Int = 10
     ) -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            for i in bytes.indices {
+                bytes[i] = UInt8.random(in: 0 ... 255)
+            }
+        }
         let token = bytes.map { String(format: "%02x", $0) }.joined()
+        let now = Date()
         let state = TicketState(
             session: session,
-            expiresAt: Date().addingTimeInterval(ttl),
+            expiresAt: now.addingTimeInterval(ttl),
             remainingRequests: max(1, maxRequests)
         )
         lock.withLock {
+            pruneExpiredTicketsLocked(now: now)
             tickets[token] = state
         }
         return token
@@ -294,13 +503,17 @@ public final class AskpassBridgeServer: @unchecked Sendable {
 
     // MARK: - 连接处理
 
-    private func runAcceptLoop(listenFD: Int32) {
+    private static func runAcceptLoop(ownerRef: WeakServerRef, listenFD: Int32, wakeReadFD: Int32) {
         while true {
-            let isStillRunning = lock.withLock { running && self.listenFD == listenFD }
+            guard let owner = ownerRef.value else { break }
+            let isStillRunning = owner.lock.withLock { owner.running && owner.listenFD == listenFD }
             guard isStillRunning else { break }
 
-            var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
-            let pollResult = poll(&pfd, 1, 150)
+            var pfds: [pollfd] = [
+                pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0),
+                pollfd(fd: wakeReadFD, events: Int16(POLLIN), revents: 0),
+            ]
+            let pollResult = Darwin.poll(&pfds, nfds_t(pfds.count), 500)
             if pollResult < 0 {
                 if errno == EINTR { continue }
                 break
@@ -308,15 +521,32 @@ public final class AskpassBridgeServer: @unchecked Sendable {
             if pollResult == 0 {
                 continue
             }
+            if pfds[1].revents != 0 {
+                break
+            }
+            guard (pfds[0].revents & Int16(POLLIN)) != 0 else {
+                if (pfds[0].revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                    break
+                }
+                continue
+            }
 
-            let clientFD = accept(listenFD, nil, nil)
+            let clientFD = Darwin.accept(listenFD, nil, nil)
             if clientFD < 0 {
                 if errno == EINTR { continue }
                 break
             }
 
-            workerQueue.async { [weak self] in
-                self?.handleClient(clientFD: clientFD)
+            guard let activeOwner = ownerRef.value else {
+                Darwin.close(clientFD)
+                break
+            }
+            activeOwner.workerQueue.async { [weak activeOwner] in
+                guard let activeOwner else {
+                    Darwin.close(clientFD)
+                    return
+                }
+                activeOwner.handleClient(clientFD: clientFD)
             }
         }
     }
@@ -325,6 +555,8 @@ public final class AskpassBridgeServer: @unchecked Sendable {
         defer { close(clientFD) }
         var noSigPipe: Int32 = 1
         _ = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var rcvTimeout = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, socklen_t(MemoryLayout<timeval>.size))
 
         // 严格校验对端进程同用户身份
         var peerEUID: uid_t = 0
@@ -351,8 +583,10 @@ public final class AskpassBridgeServer: @unchecked Sendable {
         }
 
         let resolution: Resolution = lock.withLock {
+            let now = Date()
+            pruneExpiredTicketsLocked(now: now)
             guard var state = tickets[request.token],
-                  Date() < state.expiresAt,
+                  now < state.expiresAt,
                   state.remainingRequests > 0 else {
                 return .denied
             }
@@ -360,6 +594,8 @@ public final class AskpassBridgeServer: @unchecked Sendable {
 
             let kind = AskpassPromptClassifier.classify(prompt: request.prompt, promptMode: request.promptMode)
             let session = state.session
+            let passwordMatchesSession = (kind == .password)
+                && AskpassPromptClassifier.doesPasswordPromptMatchSession(prompt: request.prompt, session: session)
 
             if kind == .keyPassphrase, !state.autoFillPassphraseUsed, vault.isUnlocked,
                let saved = try? vault.credentials(for: session.id)?.keyPassphrase,
@@ -369,7 +605,7 @@ public final class AskpassBridgeServer: @unchecked Sendable {
                 return .immediate(AskpassResponse(approved: true, secret: saved), kind, session.id)
             }
 
-            if kind == .password, !state.autoFillPasswordUsed, vault.isUnlocked,
+            if kind == .password, passwordMatchesSession, !state.autoFillPasswordUsed, vault.isUnlocked,
                let saved = try? vault.credentials(for: session.id)?.password,
                !saved.isEmpty {
                 state.autoFillPasswordUsed = true
@@ -382,13 +618,15 @@ public final class AskpassBridgeServer: @unchecked Sendable {
             case .keyPassphrase:
                 isRetry = state.autoFillPassphraseUsed
             case .password:
-                isRetry = state.autoFillPasswordUsed
+                isRetry = passwordMatchesSession && state.autoFillPasswordUsed
             default:
                 isRetry = false
             }
 
             tickets[request.token] = state
-            let canOfferSave = vault.isUnlocked && (kind == .password || kind == .keyPassphrase)
+            let canOfferSave = vault.isUnlocked && (
+                kind == .keyPassphrase || (kind == .password && passwordMatchesSession)
+            )
             let prompt = AskpassInteractivePrompt(
                 token: request.token,
                 sessionID: session.id,
@@ -471,6 +709,7 @@ public final class AskpassBridgeServer: @unchecked Sendable {
             }
 
             if answer.shouldSave,
+               interactivePrompt.canOfferSave,
                vault.isUnlocked,
                let secret = answer.secret,
                !secret.isEmpty,
@@ -501,12 +740,24 @@ public final class AskpassBridgeServer: @unchecked Sendable {
 
     private func writeResponse(_ response: AskpassResponse, to fd: Int32) {
         guard var data = try? JSONEncoder().encode(response) else { return }
+        defer {
+            data.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 {
+                    _ = memset_s(base, ptr.count, 0, ptr.count)
+                }
+            }
+        }
         data.append(0x0A)
         data.withUnsafeBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
             var sent = 0
             while sent < ptr.count {
-                let res = send(fd, ptr.baseAddress!.advanced(by: sent), ptr.count - sent, 0)
-                if res <= 0 { break }
+                let res = send(fd, base.advanced(by: sent), ptr.count - sent, 0)
+                if res < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if res == 0 { break }
                 sent += res
             }
         }
@@ -514,25 +765,20 @@ public final class AskpassBridgeServer: @unchecked Sendable {
 
     private func makeSocketPath() throws -> String {
         var randBytes = [UInt8](repeating: 0, count: 4)
-        _ = SecRandomCopyBytes(kSecRandomDefault, randBytes.count, &randBytes)
+        if SecRandomCopyBytes(kSecRandomDefault, randBytes.count, &randBytes) != errSecSuccess {
+            for i in randBytes.indices {
+                randBytes[i] = UInt8.random(in: 0 ... 255)
+            }
+        }
         let suffix = randBytes.map { String(format: "%02x", $0) }.joined()
         let fileName = "ap-\(getpid())-\(suffix).sock"
 
         let preferredDir = baseDirectory ?? ControlPathManager.defaultControlDirectory()
-        let preferredPath = preferredDir.appendingPathComponent(fileName, isDirectory: false).path
-        let chosenDir: URL
-        if preferredPath.utf8.count <= ControlPathManager.maxSocketPathBytes {
-            chosenDir = preferredDir
-        } else {
-            chosenDir = URL(fileURLWithPath: "/tmp/ht-\(getuid())", isDirectory: true)
-        }
-
-        try FileManager.default.createDirectory(
-            at: chosenDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
+        let chosenDir = try ControlPathManager.resolveSafeSocketDirectory(
+            preferred: preferredDir,
+            fileName: fileName,
+            ensureDirectory: true
         )
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: chosenDir.path)
         cleanupStaleAskpassSockets(in: chosenDir)
         return chosenDir.appendingPathComponent(fileName, isDirectory: false).path
     }

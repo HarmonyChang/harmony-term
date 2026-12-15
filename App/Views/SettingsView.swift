@@ -83,7 +83,6 @@ private struct AppearanceSettingsTab: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .pointingHandCursor()
             }
 
             Section("软件字体") {
@@ -92,7 +91,6 @@ private struct AppearanceSettingsTab: View {
                         Text(family).tag(family)
                     }
                 }
-                .pointingHandCursor()
 
                 Stepper(
                     "界面字号：\(Int(themeManager.settings.fonts.uiFontSize)) pt",
@@ -100,7 +98,6 @@ private struct AppearanceSettingsTab: View {
                     in: 11 ... 18,
                     step: 1
                 )
-                .pointingHandCursor()
             }
         }
         .formStyle(.grouped)
@@ -137,23 +134,26 @@ private struct TerminalSettingsTab: View {
                         Text(family).tag(family)
                     }
                 }
-                .pointingHandCursor()
 
                 Stepper(
                     "字体大小：\(Int(themeManager.settings.fonts.terminalFontSize)) pt",
                     value: $themeManager.settings.fonts.terminalFontSize,
-                    in: 10 ... 24,
+                    in: 10 ... 28,
                     step: 1
                 )
-                .pointingHandCursor()
 
                 HStack {
                     Text("行高倍数：\(String(format: "%.2f", themeManager.settings.fonts.terminalLineHeight))")
                     Spacer()
                     Slider(value: $themeManager.settings.fonts.terminalLineHeight, in: 1.0 ... 1.8, step: 0.05)
                         .frame(width: 200)
-                        .pointingHandCursor()
                 }
+            }
+
+            Section("交互与安全") {
+                Toggle("SSH 粘贴多行内容前弹窗确认", isOn: $themeManager.settings.confirmMultilinePaste)
+                Toggle("终端选中文字后自动复制到剪贴板", isOn: $themeManager.settings.copyOnSelect)
+                Toggle("将 Option 键作为 Meta (Esc+) 发送", isOn: $themeManager.settings.optionAsMetaKey)
             }
 
             Section("提示符目录精简") {
@@ -162,7 +162,6 @@ private struct TerminalSettingsTab: View {
                         Text(option.displayName).tag(option)
                     }
                 }
-                .pointingHandCursor()
 
                 Text("新建或重连终端时自动生效（远端 Bash 使用原生 PROMPT_DIRTRIM 并保留服务器 MOTD 欢迎与更新信息，本地 Zsh 自动精简），不会向正在运行的终端自动发送命令。若遇到受限堡垒机或网络设备，会自动回退为标准登录；也可在单个会话中单独关闭，或在终端底部状态栏立即应用到当前窗口。")
                     .font(themeManager.uiFont(sizeOffset: -2))
@@ -171,7 +170,6 @@ private struct TerminalSettingsTab: View {
 
             Section("远程编辑器") {
                 Toggle("保存覆盖前自动创建 .bak 备份", isOn: $themeManager.settings.editorCreateBackupOnSave)
-                    .pointingHandCursor()
             }
         }
         .formStyle(.grouped)
@@ -199,14 +197,12 @@ private struct ConnectionSettingsTab: View {
                     in: 0 ... 600,
                     step: 10
                 )
-                .pointingHandCursor()
 
                 Stepper(
                     "ServerAliveCountMax：\(themeManager.settings.defaultKeepAlive.serverAliveCountMax) 次",
                     value: $themeManager.settings.defaultKeepAlive.serverAliveCountMax,
                     in: 1 ... 20
                 )
-                .pointingHandCursor()
 
                 Stepper(
                     "ControlPersist：\(themeManager.settings.defaultKeepAlive.controlPersistSeconds) 秒",
@@ -214,15 +210,12 @@ private struct ConnectionSettingsTab: View {
                     in: 0 ... 3600,
                     step: 60
                 )
-                .pointingHandCursor()
             }
 
             Section("断线重连与防闲置") {
                 Toggle("SSH 异常断线后自动重连（最多 5 次）", isOn: $themeManager.settings.autoReconnect)
-                    .pointingHandCursor()
 
                 Toggle("默认开启防闲置主动输入（应对服务器 TMOUT）", isOn: $themeManager.settings.defaultKeepAlive.antiIdleEnabled)
-                    .pointingHandCursor()
 
                 if themeManager.settings.defaultKeepAlive.antiIdleEnabled {
                     Stepper(
@@ -231,7 +224,6 @@ private struct ConnectionSettingsTab: View {
                         in: 30 ... 1800,
                         step: 30
                     )
-                    .pointingHandCursor()
                 }
             }
         }
@@ -264,8 +256,7 @@ private struct SecuritySettingsTab: View {
                         Button("开启全局主密码...") {
                             localModalMode = .setup
                         }
-                        .buttonStyle(.borderedProminent)
-                        .pointingHandCursor()
+                        .buttonStyle(HTPrimaryButtonStyle(palette: p))
                     } else {
                         if appState.isVaultUnlocked {
                             Button("立即锁定软件") {
@@ -280,8 +271,7 @@ private struct SecuritySettingsTab: View {
                             Button("解锁软件...") {
                                 localModalMode = .unlock
                             }
-                            .buttonStyle(.borderedProminent)
-                            .pointingHandCursor()
+                            .buttonStyle(HTPrimaryButtonStyle(palette: p))
                         }
                         Spacer()
                     }
@@ -325,7 +315,6 @@ private struct SecuritySettingsTab: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .pointingHandCursor()
 
                 Text(
                     themeManager.settings.autoLockOption == .never
@@ -338,7 +327,6 @@ private struct SecuritySettingsTab: View {
 
             Section("Touch ID") {
                 Toggle("锁屏后允许使用 Touch ID 快速解锁", isOn: $themeManager.settings.touchIDUnlockEnabled)
-                    .pointingHandCursor()
                     .disabled(!BiometricUnlockService.isAvailable())
                     .onChange(of: themeManager.settings.touchIDUnlockEnabled) { _, newValue in
                         if !newValue {

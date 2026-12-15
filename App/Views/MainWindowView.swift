@@ -7,6 +7,8 @@ struct MainWindowView: View {
     let themeManager: ThemeManager
     @Environment(\.openWindow) private var openWindow
     @State private var tooltipController = FloatingTooltipController()
+    @State private var panePendingHostKeyRemoval: TerminalTabModel?
+    @State private var isConfirmingStoreUnlock = false
 
     var body: some View {
         let p = themeManager.palette
@@ -17,22 +19,24 @@ struct MainWindowView: View {
                 let effectiveSidebarWidth = min(max(200, appState.sidebarWidth), maxSidebar)
 
                 HStack(spacing: 0) {
-                    SidebarView(appState: appState, themeManager: themeManager)
-                        .frame(width: effectiveSidebarWidth)
-                        .padding(.vertical, 8)
-                        .padding(.leading, 8)
+                    if appState.isSidebarVisible {
+                        SidebarView(appState: appState, themeManager: themeManager)
+                            .frame(width: effectiveSidebarWidth)
+                            .padding(.vertical, 8)
+                            .padding(.leading, 8)
 
-                    SplitDragHandle(
-                        axis: .horizontal,
-                        palette: p,
-                        onDragStart: { effectiveSidebarWidth },
-                        onDragChange: { start, delta in
-                            appState.updateSidebarWidth(min(start + delta, maxSidebar))
-                        },
-                        onReset: {
-                            appState.resetSidebarWidth()
-                        }
-                    )
+                        SplitDragHandle(
+                            axis: .horizontal,
+                            palette: p,
+                            onDragStart: { effectiveSidebarWidth },
+                            onDragChange: { start, delta in
+                                appState.updateSidebarWidth(min(start + delta, maxSidebar))
+                            },
+                            onReset: {
+                                appState.resetSidebarWidth()
+                            }
+                        )
+                    }
 
                     VStack(spacing: 0) {
                         tabToolbar(palette: p)
@@ -47,6 +51,14 @@ struct MainWindowView: View {
                                     .foregroundStyle(p.text.swiftUIColor)
                                     .lineLimit(2)
                                 Spacer()
+                                if appState.hasWriteLockedStore {
+                                    Button("解除写保护并恢复保存") {
+                                        isConfirmingStoreUnlock = true
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .pointingHandCursor()
+                                }
                                 Button {
                                     appState.lastErrorMessage = nil
                                 } label: {
@@ -57,6 +69,7 @@ struct MainWindowView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 5)
+                                .accessibilityLabel("关闭错误提示")
                                 .help("关闭错误提示")
                             }
                             .padding(.horizontal, 12)
@@ -78,6 +91,8 @@ struct MainWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .disabled(appState.isScreenLocked)
+            .allowsHitTesting(!appState.isScreenLocked)
 
             if appState.isPresentingCommandPalette && !appState.isScreenLocked {
                 CommandPaletteView(appState: appState, themeManager: themeManager)
@@ -219,6 +234,83 @@ struct MainWindowView: View {
                 }
             )
         }
+        .sheet(item: pendingMultilinePasteBinding) { pending in
+            MultilinePasteConfirmSheet(
+                pending: pending,
+                themeManager: themeManager,
+                onConfirm: {
+                    appState.confirmPendingMultilinePaste()
+                },
+                onCancel: {
+                    appState.cancelPendingMultilinePaste()
+                }
+            )
+        }
+        .alert(
+            "确认解除配置写保护并重置损坏文件？",
+            isPresented: $isConfirmingStoreUnlock
+        ) {
+            Button("确认解除并恢复保存", role: .destructive) {
+                appState.unlockWriteLockedStoresAndResetCorrupted()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("损坏的原配置文件已自动保留为 `.corrupt-*` 备份文件。解除写保护后将移除无法解析的损坏文件，并允许重新保存当前会话与设置。")
+        }
+        .alert(
+            "确认关闭其他所有终端标签？",
+            isPresented: Binding(
+                get: { appState.pendingCloseOtherTabsKeepingID != nil },
+                set: { if !$0 { appState.pendingCloseOtherTabsKeepingID = nil } }
+            ),
+            presenting: appState.pendingCloseOtherTabsKeepingID
+        ) { keepID in
+            Button("关闭其他标签", role: .destructive) {
+                appState.closeOtherTerminalTabs(keeping: keepID)
+            }
+            Button("取消", role: .cancel) {
+                appState.pendingCloseOtherTabsKeepingID = nil
+                appState.requestFocusActiveTerminal()
+            }
+        } message: { _ in
+            Text("其他标签中包含活跃的 SSH 连接，关闭将立即终止这些连接及其分屏窗格。")
+        }
+        .alert(
+            "确认移除旧主机指纹并重试连接？",
+            isPresented: Binding(
+                get: { panePendingHostKeyRemoval != nil },
+                set: { if !$0 { panePendingHostKeyRemoval = nil } }
+            ),
+            presenting: panePendingHostKeyRemoval
+        ) { pane in
+            Button("移除旧指纹并重试", role: .destructive) {
+                panePendingHostKeyRemoval = nil
+                Task { @MainActor in
+                    let result = await pane.removeKnownHostKey()
+                    switch result {
+                    case let .success(target):
+                        guard !pane.isManuallyClosed, appState.containsPane(pane) else { return }
+                        pane.terminalView.feed(text: "\r\n\u{1B}[32m[HarmonyTerm]\u{1B}[0m 已移除 known_hosts 中的旧指纹（\(target)），正在重新连接...\r\n")
+                        appState.reconnectPane(pane)
+                    case let .failure(error):
+                        appState.lastErrorMessage = "移除旧主机指纹失败：\(error.localizedDescription)"
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {
+                panePendingHostKeyRemoval = nil
+                appState.requestFocusActiveTerminal()
+            }
+        } message: { pane in
+            let target = pane.lastDisconnectDiagnosis?.hostKeyRemovalTarget ?? pane.session.host
+            let commandPreview: String = {
+                if let knownHostsPath = pane.lastDisconnectDiagnosis?.hostKeyKnownHostsFilePath, !knownHostsPath.isEmpty {
+                    return "ssh-keygen -f \(knownHostsPath) -R \(target)"
+                }
+                return "ssh-keygen -R \(target)"
+            }()
+            Text("将执行 \(commandPreview) 移除旧主机指纹记录并重新连接。请仅在确认服务器已重装系统、更换 IP 或有意更新主机密钥后操作，以防中间人攻击。")
+        }
     }
 
     private func terminalCloseConfirmationMessage(for tab: TerminalTabModel) -> String {
@@ -227,6 +319,17 @@ struct MainWindowView: View {
             return "\(base)当前包含分屏窗格，也会一并关闭。"
         }
         return base
+    }
+
+    private var pendingMultilinePasteBinding: Binding<AppState.PendingMultilinePaste?> {
+        Binding(
+            get: { appState.isScreenLocked ? nil : appState.pendingMultilinePaste },
+            set: { newValue in
+                if newValue == nil && !appState.isScreenLocked {
+                    appState.pendingMultilinePaste = nil
+                }
+            }
+        )
     }
 
     private var activePromptBinding: Binding<AppState.PendingPromptItem?> {
@@ -244,17 +347,34 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private func tabToolbar(palette p: ThemePalette) -> some View {
+        let totalTabs = appState.tabs.count + appState.editorTabs.count
+
         HStack(spacing: 6) {
+            ToolbarIconButton(
+                systemImage: "sidebar.left",
+                label: appState.isSidebarVisible ? "隐藏会话侧边栏 (⌃⌘S)" : "显示会话侧边栏 (⌃⌘S)",
+                palette: p,
+                isActive: appState.isSidebarVisible
+            ) {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    appState.toggleSidebar()
+                }
+            }
+            .focusable(false)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(appState.tabs) { tab in
                         TabCapsuleItem(
                             tab: tab,
                             isActive: tab.id == appState.activeTabID && appState.activeEditorTabID == nil,
+                            hasOtherTabs: appState.tabs.count > 1,
                             themeManager: themeManager,
                             onSelect: { appState.selectTerminalTab(id: tab.id) },
                             onRename: { appState.terminalTabPendingRename = tab },
                             onResetTitle: { appState.renameTerminalTab(id: tab.id, customTitle: nil) },
+                            onDuplicate: { appState.duplicateTerminalTab(id: tab.id) },
+                            onCloseOthers: { appState.requestCloseOtherTerminalTabs(keeping: tab.id) },
                             onClose: { appState.requestCloseTerminalTab(id: tab.id) }
                         )
                     }
@@ -268,24 +388,63 @@ struct MainWindowView: View {
                             onClose: { appState.requestCloseEditorTab(id: editorTab.id) }
                         )
                     }
-
-                    Button {
-                        appState.openQuickLocalShell()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(p.text2.swiftUIColor)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                    .quickTooltip("新建本地终端 (⌘T)")
                 }
             }
 
-            Spacer(minLength: 8)
+            ToolbarIconButton(
+                systemImage: "plus",
+                label: "新建本地终端 (⌘T)",
+                palette: p
+            ) {
+                appState.openQuickLocalShell()
+            }
+            .focusable(false)
+
+            if totalTabs > 1 {
+                ToolbarIconMenu(
+                    systemImage: "chevron.down.circle",
+                    label: "切换全部标签页（共 \(totalTabs) 个）",
+                    palette: p
+                ) {
+                    if !appState.tabs.isEmpty {
+                        Section("终端标签") {
+                            ForEach(Array(appState.tabs.enumerated()), id: \.element.id) { idx, tab in
+                                Button {
+                                    appState.selectTerminalTab(id: tab.id)
+                                } label: {
+                                    let isSelected = tab.id == appState.activeTabID && appState.activeEditorTabID == nil
+                                    let prefix = shortcutPrefixForTab(globalIndex: idx, totalTabs: totalTabs)
+                                    if isSelected {
+                                        Label("\(prefix)\(tab.title)", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(prefix)\(tab.title)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !appState.editorTabs.isEmpty {
+                        Section("远程编辑器") {
+                            ForEach(Array(appState.editorTabs.enumerated()), id: \.element.id) { idx, editorTab in
+                                Button {
+                                    appState.selectEditorTab(id: editorTab.id)
+                                } label: {
+                                    let prefix = shortcutPrefixForTab(globalIndex: appState.tabs.count + idx, totalTabs: totalTabs)
+                                    let label = "\(prefix)\(editorTab.isDirty ? "\(editorTab.fileName) •" : editorTab.fileName)"
+                                    if editorTab.id == appState.activeEditorTabID {
+                                        Label(label, systemImage: "checkmark")
+                                    } else {
+                                        Text(label)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .focusable(false)
+            }
+
+            Spacer(minLength: 6)
 
             let sshSessionID: UUID? = appState.activeEditorTab?.sessionID
                 ?? (appState.activeTab?.session.protocolType == .ssh ? appState.activeTab?.session.id : nil)
@@ -293,73 +452,59 @@ struct MainWindowView: View {
             if appState.activeEditorTab != nil || appState.activeTab != nil {
                 HStack(spacing: 2) {
                     if let activeEditor = appState.activeEditorTab {
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "square.and.arrow.down",
+                            label: "保存到服务器 (⌘S)",
+                            palette: p,
+                            isActive: activeEditor.isDirty
+                        ) {
                             Task { await activeEditor.save() }
-                        } label: {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 12))
-                                .foregroundStyle(activeEditor.isDirty ? p.accent.swiftUIColor : p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
                         .disabled(!activeEditor.isDirty || activeEditor.isSaving)
-                        .quickTooltip("保存到服务器 (⌘S)")
 
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "magnifyingglass",
+                            label: "在编辑器中查找 (⌘F)",
+                            palette: p
+                        ) {
                             appState.showFindInActiveTerminal()
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("在编辑器中查找 (⌘F)")
                     } else if let activeTab = appState.activeTab {
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "arrow.clockwise",
+                            label: "重新连接当前会话",
+                            palette: p
+                        ) {
                             appState.reconnectTab(id: activeTab.id)
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("重新连接当前会话")
 
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "clear",
+                            label: "清空终端屏幕",
+                            palette: p
+                        ) {
                             appState.clearActiveTerminal()
-                        } label: {
-                            Image(systemName: "clear")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("清空终端屏幕")
 
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "magnifyingglass",
+                            label: "在终端内查找 (⌘F)",
+                            palette: p
+                        ) {
                             appState.showFindInActiveTerminal()
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("在终端内查找 (⌘F)")
 
-                        Menu {
+                        ToolbarIconMenu(
+                            systemImage: activeTab.splitPane == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill",
+                            label: "终端分屏（左右 / 上下）",
+                            palette: p,
+                            isActive: activeTab.splitPane != nil
+                        ) {
                             Button("左右分屏 (⌘D)") {
                                 appState.splitActiveTab(axis: .horizontal)
                             }
@@ -372,101 +517,76 @@ struct MainWindowView: View {
                                     appState.closeActiveSplitPane()
                                 }
                             }
-                        } label: {
-                            Image(systemName: activeTab.splitPane == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(activeTab.splitPane == nil ? p.text2.swiftUIColor : p.accent.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .menuStyle(.borderlessButton)
                         .focusable(false)
-                        .fixedSize()
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("终端分屏（左右 / 上下）")
 
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "bolt.fill",
+                            label: "快捷命令面板",
+                            palette: p,
+                            isActive: appState.isPresentingQuickCommands
+                        ) {
                             appState.isPresentingQuickCommands.toggle()
-                        } label: {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("快捷命令面板")
                         .popover(isPresented: $appState.isPresentingQuickCommands, arrowEdge: .bottom) {
                             QuickCommandsPopoverView(appState: appState, themeManager: themeManager)
                         }
 
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: activeTab.focusedPane.isLogging ? "record.circle.fill" : "record.circle",
+                            label: activeTab.focusedPane.isLogging ? "停止录制会话日志" : "录制当前会话输出日志",
+                            palette: p,
+                            isActive: activeTab.focusedPane.isLogging,
+                            activeColor: p.error.swiftUIColor
+                        ) {
                             appState.toggleLogOnActivePane()
-                        } label: {
-                            Image(systemName: activeTab.focusedPane.isLogging ? "record.circle.fill" : "record.circle")
-                                .font(.system(size: 12))
-                                .foregroundStyle(activeTab.focusedPane.isLogging ? p.error.swiftUIColor : p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip(activeTab.focusedPane.isLogging ? "停止录制会话日志" : "录制当前会话输出日志")
 
                         if activeTab.session.protocolType == .ssh {
-                            Button {
+                            let hasActiveForward = appState.portForwardRules(for: activeTab.session.id)
+                                .contains(where: { appState.activeForwardIDs.contains($0.id) })
+                            ToolbarIconButton(
+                                systemImage: "network",
+                                label: "SSH 端口转发管理",
+                                palette: p,
+                                isActive: hasActiveForward,
+                                activeColor: p.success.swiftUIColor
+                            ) {
                                 appState.portForwardingSession = activeTab.session
-                            } label: {
-                                Image(systemName: "network")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(
-                                        appState.portForwardRules(for: activeTab.session.id).contains(where: { appState.activeForwardIDs.contains($0.id) })
-                                            ? p.success.swiftUIColor
-                                            : p.text2.swiftUIColor
-                                    )
-                                    .frame(width: 28, height: 28)
                             }
-                            .buttonStyle(.plain)
                             .focusable(false)
-                            .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                            .quickTooltip("SSH 端口转发管理")
                         }
                     }
 
                     if let sshSessionID {
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: appState.isFilePanelVisible ? "folder.fill" : "folder",
+                            label: "显示 / 隐藏远端文件面板 (⌘⇧F)",
+                            palette: p,
+                            isActive: appState.isFilePanelVisible
+                        ) {
                             appState.toggleFilePanel()
-                        } label: {
-                            Image(systemName: appState.isFilePanelVisible ? "folder.fill" : "folder")
-                                .font(.system(size: 12))
-                                .foregroundStyle(appState.isFilePanelVisible ? p.accent.swiftUIColor : p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("显示 / 隐藏远端文件面板 (⌘⇧F)")
 
-                        Button {
+                        ToolbarIconButton(
+                            systemImage: "macwindow.on.rectangle",
+                            label: "弹出独立双栏 SFTP 文件窗口",
+                            palette: p
+                        ) {
                             if appState.requestAccessToRemoteFileManager() {
+                                _ = appState.ensureFileManager(for: sshSessionID)
                                 openWindow(id: "file-manager", value: sshSessionID)
                             }
-                        } label: {
-                            Image(systemName: "macwindow.on.rectangle")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.text2.swiftUIColor)
-                                .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
                         .focusable(false)
-                        .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 14)
-                        .quickTooltip("弹出独立双栏 SFTP 文件窗口")
                     }
                 }
-                .padding(2)
-                .background(p.glass.swiftUIColor, in: Capsule())
-                .glassEffect(.regular, in: Capsule())
-                .overlay(Capsule().stroke(p.glassBorder.swiftUIColor, lineWidth: 1))
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
+                .adaptiveGlassCapsule(palette: p)
             }
         }
         .frame(height: 46)
@@ -561,6 +681,7 @@ struct MainWindowView: View {
             },
             onOpenDualPane: {
                 if appState.requestAccessToRemoteFileManager() {
+                    _ = appState.ensureFileManager(for: fileManager.sessionID)
                     openWindow(id: "file-manager", value: fileManager.sessionID)
                 }
             },
@@ -646,50 +767,135 @@ struct MainWindowView: View {
                 .frame(width: safeWidth, height: safeHeight, alignment: .topLeading)
             }
         } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(p.termbg.swiftUIColor)
+            emptyWorkspaceStage(palette: p)
+        }
+    }
 
-                VStack(spacing: 16) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 36))
-                        .foregroundStyle(p.accent.swiftUIColor)
+    @ViewBuilder
+    private func emptyWorkspaceStage(palette p: ThemePalette) -> some View {
+        let recent = Array(appState.recentSessions.prefix(4))
+        let recentIDs = Set(recent.map(\.id))
+        let favorites = Array(appState.favoriteSessions.filter { !recentIDs.contains($0.id) }.prefix(4))
 
-                    Text("HarmonyTerm")
-                        .font(themeManager.uiFont(sizeOffset: 9, weight: .semibold))
-                        .foregroundStyle(p.text.swiftUIColor)
+        ZStack {
+            RoundedRectangle(cornerRadius: HTRadius.panel, style: .continuous)
+                .fill(p.termbg.swiftUIColor)
 
-                    Text("双击左侧会话连接，或打开本地终端开始工作")
-                        .font(themeManager.uiFont())
-                        .foregroundStyle(p.text2.swiftUIColor)
+            GeometryReader { emptyGeo in
+                ScrollView {
+                    VStack(spacing: 18) {
+                        VStack(spacing: 12) {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 34))
+                                .foregroundStyle(p.accent.swiftUIColor)
 
-                    HStack(spacing: 12) {
-                        Button("新建本地终端 (⌘T)") {
-                            appState.openQuickLocalShell()
+                            Text("HarmonyTerm")
+                                .font(themeManager.uiFont(sizeOffset: 9, weight: .semibold))
+                                .foregroundStyle(p.text.swiftUIColor)
+
+                            Text("双击左侧会话连接，或使用快捷键快速开始")
+                                .font(themeManager.uiFont())
+                                .foregroundStyle(p.text2.swiftUIColor)
+
+                            HStack(spacing: 10) {
+                                Button("新建本地终端 (⌘T)") {
+                                    appState.openQuickLocalShell()
+                                }
+                                .buttonStyle(HTPrimaryButtonStyle(palette: p))
+
+                                Button("新建 SSH 会话 (⌘N)") {
+                                    appState.isPresentingNewSessionSheet = true
+                                }
+                                .buttonStyle(.bordered)
+                                .pointingHandCursor()
+
+                                Button("导入 WindTerm / SSH Config") {
+                                    appState.isPresentingImportSheet = true
+                                }
+                                .buttonStyle(.bordered)
+                                .pointingHandCursor()
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(p.accent.swiftUIColor)
-                        .pointingHandCursor()
 
-                        Button("新建 SSH 会话 (⌘N)") {
-                            appState.isPresentingNewSessionSheet = true
+                        if !recent.isEmpty || !favorites.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                if !recent.isEmpty {
+                                    quickConnectSection(title: "最近连接", systemImage: "clock", sessions: recent, palette: p)
+                                }
+                                if !favorites.isEmpty {
+                                    quickConnectSection(title: "收藏会话", systemImage: "star.fill", sessions: favorites, palette: p)
+                                }
+                            }
+                            .frame(maxWidth: 520)
+                            .padding(.top, 8)
                         }
-                        .buttonStyle(.bordered)
-                        .pointingHandCursor()
-
-                        Button("导入 WindTerm / SSH Config") {
-                            appState.isPresentingImportSheet = true
-                        }
-                        .buttonStyle(.bordered)
-                        .pointingHandCursor()
                     }
+                    .padding(.vertical, 32)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity, minHeight: emptyGeo.size.height)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(p.border.swiftUIColor, lineWidth: 1)
-            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: HTRadius.panel, style: .continuous)
+                .stroke(p.border.swiftUIColor, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func quickConnectSection(
+        title: String,
+        systemImage: String,
+        sessions: [Session],
+        palette p: ThemePalette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.accent.swiftUIColor)
+                Text(title)
+                    .font(themeManager.uiFont(sizeOffset: -1, weight: .semibold))
+                    .foregroundStyle(p.text2.swiftUIColor)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(sessions) { session in
+                    Button {
+                        appState.openSession(session)
+                    } label: {
+                        HStack(spacing: 8) {
+                            ConnectionStatusIcon(state: appState.isSessionConnected(session.id), palette: p, size: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(session.name.isEmpty ? session.displayAddress : session.name)
+                                    .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
+                                    .foregroundStyle(p.text.swiftUIColor)
+                                    .lineLimit(1)
+                                Text(session.displayAddress)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(p.text2.swiftUIColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(p.muted.swiftUIColor)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(p.surface.swiftUIColor, in: RoundedRectangle(cornerRadius: HTRadius.control, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HTRadius.control, style: .continuous)
+                                .stroke(p.border.swiftUIColor, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: HTRadius.control, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: HTRadius.control)
+                }
+            }
         }
     }
 
@@ -710,8 +916,9 @@ struct MainWindowView: View {
             TerminalContainerView(
                 tab: pane,
                 themeManager: themeManager,
-                focusOnMount: isFocused,
+                focusOnMount: isFocused && !appState.isScreenLocked,
                 focusNonce: appState.terminalFocusNonce,
+                isScreenLocked: appState.isScreenLocked,
                 onInteract: onFocus
             )
             .padding(10)
@@ -728,6 +935,7 @@ struct MainWindowView: View {
                     }
                     .buttonStyle(.plain)
                     .interactiveHover(fill: p.elev.swiftUIColor.opacity(0.9), cornerRadius: 999)
+                    .accessibilityLabel("关闭分屏")
                     .help("关闭分屏 (⌘⇧W)")
                 }
                 .padding(.trailing, 4)
@@ -756,9 +964,7 @@ struct MainWindowView: View {
                     Button("立即重连") {
                         appState.reconnectPane(pane)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -766,19 +972,38 @@ struct MainWindowView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
                 .padding(12)
             } else if case let .disconnected(_, message) = pane.connectionState {
+                let diagnosis = pane.lastDisconnectDiagnosis
                 HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(p.warning.swiftUIColor)
-                    Text(message ?? "连接已断开")
-                        .font(themeManager.uiFont(sizeOffset: -1))
-                        .foregroundStyle(p.text.swiftUIColor)
+                    Image(systemName: diagnosis?.isHostKeyMismatch == true ? "key.slash.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(diagnosis?.isFatalNoAutoReconnect == true ? p.error.swiftUIColor : p.warning.swiftUIColor)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(diagnosis?.summary ?? (message ?? "连接已断开"))
+                            .font(themeManager.uiFont(sizeOffset: -1, weight: .medium))
+                            .foregroundStyle(p.text.swiftUIColor)
+                            .lineLimit(2)
+
+                        if let suggestion = diagnosis?.suggestion {
+                            Text(suggestion)
+                                .font(themeManager.uiFont(sizeOffset: -2))
+                                .foregroundStyle(p.text2.swiftUIColor)
+                                .lineLimit(2)
+                        }
+                    }
+
                     Spacer()
+
+                    if let diagnosis, diagnosis.isHostKeyMismatch, diagnosis.hostKeyRemovalTarget != nil {
+                        Button("移除旧指纹并重试") {
+                            panePendingHostKeyRemoval = pane
+                        }
+                        .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .warning, compact: true))
+                    }
+
                     Button("重新连接") {
                         appState.reconnectPane(pane)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -812,24 +1037,22 @@ struct MainWindowView: View {
                     .foregroundStyle(p.text2.swiftUIColor)
 
                 Text(editor.encodingDisplayLabel)
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
 
                 Text(editor.lineEnding.displayName)
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
 
                 Text("Ln \(editor.cursorLine), Col \(editor.cursorColumn)")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
 
                 Text(editor.permissionsSummary)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
             } else if let tab = appState.activeTab {
                 let pane = tab.focusedPane
                 HStack(spacing: 5) {
-                    Circle()
-                        .fill(statusColor(pane.connectionState, palette: p))
-                        .frame(width: 6, height: 6)
+                    ConnectionStatusIcon(state: pane.connectionState, palette: p, size: 8)
                     Text(pane.connectionState.label)
                         .foregroundStyle(statusColor(pane.connectionState, palette: p))
                 }
@@ -844,11 +1067,11 @@ struct MainWindowView: View {
                     .foregroundStyle(p.text2.swiftUIColor)
 
                 Text(tab.keepAliveSummary)
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
 
                 if let shellTitle = pane.dynamicShellTitle, !shellTitle.isEmpty, shellTitle != tab.title {
                     Text(shellTitle)
-                        .foregroundStyle(p.muted.swiftUIColor)
+                        .foregroundStyle(p.text2.swiftUIColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -878,17 +1101,15 @@ struct MainWindowView: View {
                 promptTrimStatusMenu(pane: pane, palette: p)
 
                 Text("UTF-8")
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
 
                 Text("\(pane.cols)×\(pane.rows)")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
             } else {
                 Text("就绪 · 共 \(appState.sessions.count) 个会话")
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
                 Spacer()
-                Text("UTF-8")
-                    .foregroundStyle(p.muted.swiftUIColor)
             }
         }
         .font(themeManager.uiFont(sizeOffset: -2))
@@ -967,6 +1188,16 @@ struct MainWindowView: View {
         .quickTooltip("设置终端深目录精简层级，或立即应用到当前窗口", edge: .top)
     }
 
+    private func shortcutPrefixForTab(globalIndex: Int, totalTabs: Int) -> String {
+        if globalIndex < 8 {
+            return "⌘\(globalIndex + 1)  "
+        }
+        if globalIndex == totalTabs - 1 {
+            return "⌘9  "
+        }
+        return ""
+    }
+
     private func statusColor(_ state: ConnectionState, palette p: ThemePalette) -> Color {
         switch state {
         case .connected: return p.success.swiftUIColor
@@ -979,10 +1210,13 @@ struct MainWindowView: View {
 private struct TabCapsuleItem: View {
     let tab: TerminalTabModel
     let isActive: Bool
+    let hasOtherTabs: Bool
     let themeManager: ThemeManager
     let onSelect: () -> Void
     let onRename: () -> Void
     let onResetTitle: () -> Void
+    let onDuplicate: () -> Void
+    let onCloseOthers: () -> Void
     let onClose: () -> Void
 
     @State private var isHovered = false
@@ -991,15 +1225,14 @@ private struct TabCapsuleItem: View {
         let p = themeManager.palette
 
         HStack(spacing: 6) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(tabDotColor(palette: p))
-                    .frame(width: 6, height: 6)
+            HStack(spacing: 6) {
+                ConnectionStatusIcon(state: tab.connectionState, palette: p, size: 8)
 
                 Text(tab.title)
                     .font(themeManager.uiFont(sizeOffset: -1))
                     .foregroundStyle(isActive ? p.text.swiftUIColor : p.text2.swiftUIColor)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .contentShape(Rectangle())
             .onTapGesture(count: 2) {
@@ -1021,8 +1254,10 @@ private struct TabCapsuleItem: View {
             .buttonStyle(.plain)
             .focusable(false)
             .interactiveHover(fill: p.sel.swiftUIColor, cornerRadius: 999)
+            .accessibilityLabel("关闭标签 \(tab.title)")
             .opacity(isActive || isHovered ? 1 : 0.45)
         }
+        .frame(maxWidth: 180)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(
@@ -1038,11 +1273,15 @@ private struct TabCapsuleItem: View {
         .onHover { isHovered = $0 }
         .pointingHandCursor()
         .contextMenu {
+            Button("复制标签", action: onDuplicate)
             Button("重命名标签...", action: onRename)
             if tab.hasCustomTitle {
                 Button("恢复默认名称", action: onResetTitle)
             }
             Divider()
+            if hasOtherTabs {
+                Button("关闭其他标签", action: onCloseOthers)
+            }
             Button("关闭标签", role: .destructive, action: onClose)
         }
     }
@@ -1052,14 +1291,6 @@ private struct TabCapsuleItem: View {
             return "\(tab.title)（默认：\(tab.defaultTitle)）· \(tab.session.displayAddress)\n双击或右键可重命名标签"
         }
         return "\(tab.title) · \(tab.session.displayAddress)\n双击或右键可重命名标签"
-    }
-
-    private func tabDotColor(palette p: ThemePalette) -> Color {
-        switch tab.connectionState {
-        case .connected: return p.success.swiftUIColor
-        case .connecting, .reconnecting: return p.warning.swiftUIColor
-        case .disconnected: return p.error.swiftUIColor
-        }
     }
 }
 
@@ -1129,9 +1360,7 @@ private struct TerminalTabRenameSheet: View {
                 Button("确定") {
                     submit()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.accent.swiftUIColor)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -1173,6 +1402,7 @@ private struct EditorTabCapsuleItem: View {
                 .font(themeManager.uiFont(sizeOffset: -1))
                 .foregroundStyle(isActive ? p.text.swiftUIColor : p.text2.swiftUIColor)
                 .lineLimit(1)
+                .truncationMode(.middle)
 
             if tab.isDirty {
                 Circle()
@@ -1190,8 +1420,10 @@ private struct EditorTabCapsuleItem: View {
             .buttonStyle(.plain)
             .focusable(false)
             .interactiveHover(fill: p.sel.swiftUIColor, cornerRadius: 999)
+            .accessibilityLabel("关闭编辑器标签 \(tab.fileName)")
             .opacity(isActive || isHovered || tab.isDirty ? 1 : 0.45)
         }
+        .frame(maxWidth: 180)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(
@@ -1206,5 +1438,81 @@ private struct EditorTabCapsuleItem: View {
         .onHover { isHovered = $0 }
         .pointingHandCursor()
         .onTapGesture(perform: onSelect)
+    }
+}
+
+private struct MultilinePasteConfirmSheet: View {
+    let pending: AppState.PendingMultilinePaste
+    let themeManager: ThemeManager
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let p = themeManager.palette
+        let previewText: String = {
+            if pending.text.count > 12_000 {
+                return String(pending.text.prefix(12_000)) + "\n…（内容过长，仅预览前 12,000 字符）"
+            }
+            return pending.text
+        }()
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(p.warning.swiftUIColor)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("确认向 SSH 终端粘贴多行内容？")
+                        .font(themeManager.uiFont(sizeOffset: 3, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("目标：\(pending.pane.title)（\(pending.pane.session.displayAddress)）· 共 \(pending.lineCount) 行，包含换行符可能立即执行命令")
+                        .font(themeManager.uiFont(sizeOffset: -1))
+                        .foregroundStyle(p.text2.swiftUIColor)
+                        .lineLimit(2)
+                }
+            }
+
+            ScrollView([.vertical, .horizontal]) {
+                Text(previewText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(p.termfg.swiftUIColor)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .frame(minHeight: 120, maxHeight: 240)
+            .background(p.termbg.swiftUIColor, in: RoundedRectangle(cornerRadius: HTRadius.control, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: HTRadius.control, style: .continuous)
+                    .stroke(p.border.swiftUIColor, lineWidth: 1)
+            )
+
+            HStack {
+                Text("可在「设置 → 终端」中关闭此确认提示")
+                    .font(themeManager.uiFont(sizeOffset: -2))
+                    .foregroundStyle(p.muted.swiftUIColor)
+
+                Spacer()
+
+                Button("取消") {
+                    dismiss()
+                    onCancel()
+                }
+                .pointingHandCursor()
+                .keyboardShortcut(.cancelAction)
+
+                Button("确认粘贴") {
+                    dismiss()
+                    onConfirm()
+                }
+                .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .warning))
+            }
+        }
+        .padding(18)
+        .frame(width: 520)
+        .background(p.surface.swiftUIColor)
     }
 }

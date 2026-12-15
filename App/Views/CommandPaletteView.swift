@@ -47,6 +47,9 @@ struct CommandPaletteView: View {
             .action(id: "import", icon: "square.and.arrow.down", title: "导入会话（WindTerm / ~/.ssh/config）...", shortcut: "⌘I") {
                 appState.isPresentingImportSheet = true
             },
+            .action(id: "toggle-sidebar", icon: "sidebar.left", title: appState.isSidebarVisible ? "隐藏会话侧边栏" : "显示会话侧边栏", shortcut: "⌃⌘S") {
+                appState.toggleSidebar()
+            },
             .action(id: "settings", icon: "gearshape", title: "打开设置...", shortcut: "⌘,") {
                 openSettings()
             },
@@ -122,6 +125,7 @@ struct CommandPaletteView: View {
                 actions.append(
                     .action(id: "open-dual-pane", icon: "macwindow.on.rectangle", title: "打开双栏 SFTP 文件窗口", shortcut: nil) {
                         if appState.requestAccessToRemoteFileManager() {
+                            _ = appState.ensureFileManager(for: tab.session.id)
                             openWindow(id: "file-manager", value: tab.session.id)
                         }
                     }
@@ -261,13 +265,7 @@ struct CommandPaletteView: View {
                 }
             }
             .frame(width: 560)
-            .background(p.glass.swiftUIColor)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(p.glassBorder.swiftUIColor, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .adaptiveGlassSurface(palette: p, cornerRadius: 16)
             .shadow(color: p.bg.swiftUIColor.opacity(0.55), radius: 28, y: 12)
             .padding(.top, 70)
             .frame(maxHeight: .infinity, alignment: .top)

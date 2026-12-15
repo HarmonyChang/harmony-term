@@ -146,16 +146,16 @@ public enum SyntaxHighlighter {
                 (#"\b(if|then|else|elif|fi|for|while|until|do|done|case|esac|in|function|return|export|local|readonly|unset|source|exit|set|shift|true|false)\b"#, [], .keyword, 0),
                 (#"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$[0-9@#?!*$]"#, [], .variable, 0),
                 (#"\b-?[0-9]+(\.[0-9]+)?\b"#, [], .number, 0),
-                (#""([^"\\]|\\.)*"|'[^']*'"#, [], .string, 0),
+                (#""[^"\\\n]*(?:\\.[^"\\\n]*)*"|'[^'\n]*'"#, [], .string, 0),
                 (#"(?m)#.*$"#, [], .comment, 0),
             ]
 
         case .yaml:
             return [
-                (#"(?m)^\s*-?\s*([A-Za-z0-9_.\-/]+)\s*:"#, [], .key, 1),
-                (#"\b(true|false|yes|no|on|off|null|~)\b"#, [.caseInsensitive], .keyword, 0),
+                (#"(?m)^[ \t]*(?:-[ \t]+)?([A-Za-z0-9_.\-/]+)[ \t]*:"#, [], .key, 1),
+                (#"(?:\b(?:true|false|yes|no|on|off|null)\b|(?<=^|[ \t:])~(?=$|[ \t,#]))"#, [.caseInsensitive], .keyword, 0),
                 (#"\b-?[0-9]+(\.[0-9]+)?\b"#, [], .number, 0),
-                (#""([^"\\]|\\.)*"|'[^']*'"#, [], .string, 0),
+                (#""[^"\\\n]*(?:\\.[^"\\\n]*)*"|'[^'\n]*'"#, [], .string, 0),
                 (#"(?m)(^|\s)#.*$"#, [], .comment, 0),
             ]
 
@@ -164,18 +164,18 @@ public enum SyntaxHighlighter {
                 (#"([{}\[\],:])"#, [], .punctuation, 1),
                 (#"\b(true|false|null)\b"#, [], .keyword, 0),
                 (#"\b-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?\b"#, [], .number, 0),
-                (#""([^"\\]|\\.)*""#, [], .string, 0),
-                (#"\"([^"\\]|\\.)*\"\s*:"#, [], .key, 0),
+                (#""[^"\\\n]*(?:\\.[^"\\\n]*)*""#, [], .string, 0),
+                (#""[^"\\\n]*(?:\\.[^"\\\n]*)*"[ \t]*:"#, [], .key, 0),
             ]
 
         case .ini:
             return [
-                (#"(?m)^\s*\[[^\]]+\]"#, [], .tag, 0),
-                (#"(?m)^\s*([A-Za-z0-9_.\-]+)\s*[=:]"#, [], .key, 1),
+                (#"(?m)^[ \t]*\[[^\]]+\]"#, [], .tag, 0),
+                (#"(?m)^[ \t]*([A-Za-z0-9_.\-]+)[ \t]*[=:]"#, [], .key, 1),
                 (#"\b(true|false|yes|no|on|off)\b"#, [.caseInsensitive], .keyword, 0),
                 (#"\b-?[0-9]+(\.[0-9]+)?\b"#, [], .number, 0),
-                (#""([^"\\]|\\.)*"|'[^']*'"#, [], .string, 0),
-                (#"(?m)^\s*[#;].*$|\s[#;].*$"#, [], .comment, 0),
+                (#""[^"\\\n]*(?:\\.[^"\\\n]*)*"|'[^'\n]*'"#, [], .string, 0),
+                (#"(?m)^[ \t]*[#;].*$|[ \t][#;].*$"#, [], .comment, 0),
             ]
 
         case .nginx:
@@ -183,7 +183,7 @@ public enum SyntaxHighlighter {
                 (#"\b(http|server|location|events|upstream|stream|mail|if|return|rewrite|proxy_pass|proxy_set_header|listen|server_name|root|index|ssl_certificate|ssl_certificate_key|include|try_files|error_page|access_log|error_log|gzip|keepalive_timeout|worker_processes|worker_connections)\b"#, [], .keyword, 0),
                 (#"\$[A-Za-z_][A-Za-z0-9_]*"#, [], .variable, 0),
                 (#"\b[0-9]+[kmgKMG]?\b"#, [], .number, 0),
-                (#""([^"\\]|\\.)*"|'[^']*'"#, [], .string, 0),
+                (#""[^"\\\n]*(?:\\.[^"\\\n]*)*"|'[^'\n]*'"#, [], .string, 0),
                 (#"(?m)#.*$"#, [], .comment, 0),
             ]
 

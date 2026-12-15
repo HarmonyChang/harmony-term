@@ -5,11 +5,11 @@ import SwiftUI
 @MainActor
 enum AppVersionInfo {
     static var shortVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.4"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.5"
     }
 
     static var buildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "5"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "6"
     }
 
     static var displayVersion: String {
@@ -117,9 +117,7 @@ struct AboutUpdateView: View {
                             Text(isChecking ? "正在检查..." : "立即检查更新")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent.swiftUIColor)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p))
                     .disabled(isChecking)
 
                     if let checkResult {

@@ -2,11 +2,25 @@ import AppKit
 import HarmonyTermCore
 import SwiftUI
 
-/// 原生 AppKit 代码编辑器容器：NSTextView.scrollableTextView() + 左侧行号标尺 + NSTextFinder + 主题感知高亮。
+/// 支持按语法语言定制缩进行为（YAML 中按 Tab 插入 2 个空格而非 `\t`）的代码文本视图（D26）。
+final class HarmonyCodeTextView: NSTextView {
+    var currentLanguage: SyntaxLanguage = .plainText
+
+    override func insertTab(_ sender: Any?) {
+        if currentLanguage == .yaml {
+            insertText("  ", replacementRange: selectedRange())
+            return
+        }
+        super.insertTab(sender)
+    }
+}
+
+/// 原生 AppKit 代码编辑器容器：TextKit 1 NSTextView + 左侧行号标尺 + NSTextFinder + 主题感知高亮。
 struct CodeEditorNSView: NSViewRepresentable {
     @Bindable var tab: EditorTabModel
     let text: String
     let language: SyntaxLanguage
+    let loadGeneration: Int
     let themeSignature: String
     let themeManager: ThemeManager
 
@@ -15,18 +29,25 @@ struct CodeEditorNSView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSTextView.scrollableTextView()
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
         scrollView.borderType = .noBorder
 
-        guard let textView = scrollView.documentView as? NSTextView else {
-            return scrollView
-        }
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: NSSize(width: 784, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = true
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let textView = HarmonyCodeTextView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), textContainer: textContainer)
+        scrollView.documentView = textView
 
         textView.delegate = context.coordinator
+        textView.currentLanguage = language
         textView.isEditable = true
         textView.isSelectable = true
         textView.isRichText = false
@@ -51,7 +72,7 @@ struct CodeEditorNSView: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 800, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 784, height: CGFloat.greatestFiniteMagnitude)
 
         let rulerView = LineNumberRulerView(textView: textView)
         scrollView.verticalRulerView = rulerView
@@ -68,6 +89,7 @@ struct CodeEditorNSView: NSViewRepresentable {
             tab: tab,
             text: text,
             language: language,
+            loadGeneration: loadGeneration,
             themeSignature: themeSignature,
             themeManager: themeManager,
             forceTextSync: true
@@ -89,6 +111,7 @@ struct CodeEditorNSView: NSViewRepresentable {
             tab: tab,
             text: text,
             language: language,
+            loadGeneration: loadGeneration,
             themeSignature: themeSignature,
             themeManager: themeManager,
             forceTextSync: false
@@ -110,6 +133,7 @@ struct CodeEditorNSView: NSViewRepresentable {
         private var highlightTask: Task<Void, Never>?
         private var lastAppearanceSignature: String = ""
         private var lastLanguage: SyntaxLanguage?
+        private var lastLoadGeneration: Int = -1
         private var storedPalette: ThemePalette?
         private var lineStartOffsets: [Int] = [0]
         nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
@@ -175,8 +199,10 @@ struct CodeEditorNSView: NSViewRepresentable {
                 textView.frame = frame
             }
             if let container = textView.textContainer {
-                if abs(container.containerSize.width - targetWidth) > 0.5 {
-                    container.containerSize = NSSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+                let insetWidth = textView.textContainerInset.width * 2
+                let containerWidth = max(120, targetWidth - insetWidth)
+                if abs(container.containerSize.width - containerWidth) > 0.5 {
+                    container.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
                     textView.layoutManager?.ensureLayout(for: container)
                 }
             }
@@ -187,11 +213,18 @@ struct CodeEditorNSView: NSViewRepresentable {
             tab: EditorTabModel,
             text: String,
             language: SyntaxLanguage,
+            loadGeneration: Int,
             themeSignature: String,
             themeManager: ThemeManager,
             forceTextSync: Bool
         ) {
             guard let textView else { return }
+            (textView as? HarmonyCodeTextView)?.currentLanguage = language
+
+            // D25: 中文/日文等 IME 组合态输入期间严禁覆盖文本或重写 textStorage 属性，避免破坏候选拼音。
+            if textView.hasMarkedText() {
+                return
+            }
 
             let palette = themeManager.palette
             let font = themeManager.terminalNSFont()
@@ -200,12 +233,17 @@ struct CodeEditorNSView: NSViewRepresentable {
 
             let styleChanged = signature != lastAppearanceSignature
             let languageChanged = language != lastLanguage
-            let textChangedExternally = forceTextSync || (!isProgrammaticUpdate && textView.string != text)
+            let didReloadFromRemote = loadGeneration != lastLoadGeneration
+            let textChangedExternally = forceTextSync || didReloadFromRemote || (!isProgrammaticUpdate && textView.string != text)
 
             if textChangedExternally {
                 isProgrammaticUpdate = true
                 let previousSelection = textView.selectedRange()
                 textView.string = text
+                if forceTextSync || didReloadFromRemote {
+                    lastLoadGeneration = loadGeneration
+                    textView.undoManager?.removeAllActions()
+                }
                 let nsText = textView.string as NSString
                 lineStartOffsets = LineNumberRulerView.computeLineStartOffsets(in: nsText)
                 rulerView?.updateLineOffsets(lineStartOffsets)
@@ -237,6 +275,9 @@ struct CodeEditorNSView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !isProgrammaticUpdate, let textView else { return }
+            if textView.hasMarkedText() {
+                return
+            }
             tab.text = textView.string
             lineStartOffsets = LineNumberRulerView.computeLineStartOffsets(in: textView.string as NSString)
             rulerView?.updateLineOffsets(lineStartOffsets)
@@ -306,7 +347,7 @@ struct CodeEditorNSView: NSViewRepresentable {
             paragraphStyle: NSParagraphStyle,
             language: SyntaxLanguage
         ) {
-            guard let textView, let storage = textView.textStorage else { return }
+            guard let textView, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
             let fullLength = storage.length
             let fullRange = NSRange(location: 0, length: fullLength)
             guard fullLength > 0 else { return }
@@ -493,7 +534,9 @@ final class LineNumberRulerView: NSRulerView {
             var effectiveRange = NSRange(location: 0, length: 0)
             let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphForLine, effectiveRange: &effectiveRange, withoutAdditionalLayout: true)
 
-            let isActiveLine = selectedLocation >= lineRange.location && selectedLocation <= NSMaxRange(lineRange)
+            let isLastLineWithoutTrailingNewline = NSMaxRange(lineRange) == totalLength && layoutManager.extraLineFragmentRect.height == 0
+            let isActiveLine = (selectedLocation >= lineRange.location && selectedLocation < NSMaxRange(lineRange))
+                || (isLastLineWithoutTrailingNewline && selectedLocation == totalLength)
             let attrs = isActiveLine ? activeAttrs : normalAttrs
             let label = "\(lineNumber)" as NSString
             let labelSize = label.size(withAttributes: attrs)

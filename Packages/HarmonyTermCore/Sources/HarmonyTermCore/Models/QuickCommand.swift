@@ -29,10 +29,15 @@ public struct QuickCommand: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-public final class QuickCommandStore: Sendable {
+public final class QuickCommandStore: @unchecked Sendable {
     private struct FileEnvelope: Codable {
         var version: Int
         var commands: [QuickCommand]
+    }
+
+    private struct LossyFileEnvelope: Decodable {
+        var version: Int?
+        var commands: LossyCodableArray<QuickCommand>
     }
 
     public static let builtInDefaults: [QuickCommand] = [
@@ -43,6 +48,13 @@ public final class QuickCommandStore: Sendable {
     ]
 
     public let fileURL: URL
+    private let lock = NSLock()
+    private var writeLockedFlag = false
+    private var lastCorruptBackupPath: String?
+
+    public var isWriteLocked: Bool {
+        lock.withLock { writeLockedFlag }
+    }
 
     public init(fileURL: URL? = nil) {
         if let fileURL {
@@ -60,28 +72,86 @@ public final class QuickCommandStore: Sendable {
 
     public func load() throws -> [QuickCommand] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            lock.withLock { writeLockedFlag = false; lastCorruptBackupPath = nil }
             return Self.builtInDefaults
         }
         let data = try Data(contentsOf: fileURL)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let envelope = try decoder.decode(FileEnvelope.self, from: data)
-        return envelope.commands
+        lock.withLock { writeLockedFlag = false; lastCorruptBackupPath = nil }
+        return SafeJSONBackup.deduplicateByID(envelope.commands).items
+    }
+
+    public func loadSafely() -> SafeStoreLoadResult<QuickCommand> {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            lock.withLock { writeLockedFlag = false; lastCorruptBackupPath = nil }
+            return SafeStoreLoadResult(items: Self.builtInDefaults)
+        }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let strict = try? decoder.decode(FileEnvelope.self, from: data) {
+                let dedup = SafeJSONBackup.deduplicateByID(strict.commands)
+                lock.withLock { writeLockedFlag = false; lastCorruptBackupPath = nil }
+                let duplicateWarning = dedup.duplicateCount > 0
+                    ? "快捷命令文件存在 \(dedup.duplicateCount) 条重复 ID 记录，已自动去重。"
+                    : nil
+                return SafeStoreLoadResult(
+                    items: dedup.items,
+                    droppedCount: dedup.duplicateCount,
+                    warningMessage: duplicateWarning
+                )
+            }
+            let lossy = try decoder.decode(LossyFileEnvelope.self, from: data)
+            let dedup = SafeJSONBackup.deduplicateByID(lossy.commands.elements)
+            let backupURL = SafeJSONBackup.backupCorruptedFile(at: fileURL)
+            let allDropped = dedup.items.isEmpty && lossy.commands.droppedCount > 0
+            lock.withLock { writeLockedFlag = allDropped; lastCorruptBackupPath = backupURL?.path }
+            return SafeStoreLoadResult(
+                items: allDropped ? Self.builtInDefaults : dedup.items,
+                droppedCount: lossy.commands.droppedCount + dedup.duplicateCount,
+                backupURL: backupURL,
+                writeLocked: allDropped,
+                warningMessage: allDropped
+                    ? "快捷命令文件中全部 \(lossy.commands.droppedCount) 条记录均损坏，已备份原文件并暂停覆盖保存。"
+                    : "快捷命令文件存在 \(lossy.commands.droppedCount) 条损坏记录，已备份原文件并保留有效记录。"
+            )
+        } catch {
+            let backupURL = SafeJSONBackup.backupCorruptedFile(at: fileURL)
+            lock.withLock { writeLockedFlag = true; lastCorruptBackupPath = backupURL?.path }
+            return SafeStoreLoadResult(
+                items: Self.builtInDefaults,
+                backupURL: backupURL,
+                writeLocked: true,
+                warningMessage: "快捷命令文件解析失败，已备份至 \(backupURL?.lastPathComponent ?? "原目录") 并暂停覆盖保存。"
+            )
+        }
+    }
+
+    public func resetCorruptedAndUnlock() {
+        lock.withLock {
+            if writeLockedFlag {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+            writeLockedFlag = false
+            lastCorruptBackupPath = nil
+        }
     }
 
     public func save(_ commands: [QuickCommand]) throws {
-        let dirURL = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: dirURL,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let envelope = FileEnvelope(version: 1, commands: commands)
+        let dedup = SafeJSONBackup.deduplicateByID(commands).items
+        let envelope = FileEnvelope(version: 1, commands: dedup)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(envelope)
-        try data.write(to: fileURL, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        try lock.withLock {
+            if writeLockedFlag {
+                throw SafeStorageError.writeLocked(fileName: fileURL.lastPathComponent, backupPath: lastCorruptBackupPath)
+            }
+            try SafeJSONBackup.writePrivateFileAtomically(data: data, to: fileURL, excludeFromBackup: false)
+        }
     }
 }

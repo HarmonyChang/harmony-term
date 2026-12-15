@@ -105,7 +105,6 @@ struct ImportSessionsSheet: View {
                         Toggle("", isOn: $item.isSelected)
                             .labelsHidden()
                             .toggleStyle(.checkbox)
-                            .pointingHandCursor()
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
@@ -145,9 +144,11 @@ struct ImportSessionsSheet: View {
                                 }
                             }
 
-                            Text(item.session.displayAddress)
+                            Text(candidateSubtitle(for: item.session))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(p.text2.swiftUIColor)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
                         }
 
                         Spacer()
@@ -186,13 +187,10 @@ struct ImportSessionsSheet: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button("导入所选") {
-                    let chosen = items.filter(\.isSelected).map(\.session)
-                    onImport(chosen)
-                    dismiss()
+                    importSelectedCandidates()
                 }
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 .disabled(selectedCount == 0)
             }
             .padding(16)
@@ -257,6 +255,44 @@ struct ImportSessionsSheet: View {
         } catch {
             errorMessage = "解析文件失败：\(error.localizedDescription)"
         }
+    }
+
+    private func candidateSubtitle(for session: Session) -> String {
+        if session.protocolType == .localShell {
+            let path = session.shellPath ?? "/bin/zsh"
+            let args = session.shellArguments.joined(separator: " ")
+            return args.isEmpty ? path : "\(path) \(args)"
+        }
+        return session.displayAddress
+    }
+
+    private func importSelectedCandidates() {
+        let selected = items.filter(\.isSelected).map(\.session)
+        var sanitized: [Session] = []
+        sanitized.reserveCapacity(selected.count)
+        for var session in selected {
+            if session.protocolType == .ssh {
+                session.username = session.username.trimmingCharacters(in: .whitespacesAndNewlines)
+                session.host = session.host.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !SSHCommandBuilder.isValidSSHParameterToken(session.host, allowEmpty: false) {
+                    errorMessage = "「\(session.name)」的主机地址格式无效，请取消勾选或修改源文件后重试。"
+                    return
+                }
+                if !SSHCommandBuilder.isValidSSHParameterToken(session.username, allowEmpty: true) {
+                    errorMessage = "「\(session.name)」的用户名格式无效（不能以 - 开头或包含空白/控制字符）。"
+                    return
+                }
+                if let jump = session.proxyJump,
+                   !SSHCommandBuilder.isValidSSHParameterToken(jump, allowEmpty: true) {
+                    errorMessage = "「\(session.name)」的跳板机参数格式无效。"
+                    return
+                }
+            }
+            sanitized.append(session)
+        }
+        errorMessage = nil
+        onImport(sanitized)
+        dismiss()
     }
 
     private func applyCandidates(_ candidates: [ImportCandidate]) {

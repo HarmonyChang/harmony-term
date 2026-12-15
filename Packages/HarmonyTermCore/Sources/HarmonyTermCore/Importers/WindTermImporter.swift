@@ -62,8 +62,11 @@ public enum WindTermImporter {
         fileURL: URL,
         existingSessions: [Session] = []
     ) throws -> ImportScanResult {
-        let data = try Data(contentsOf: fileURL)
-        let rawObject = try JSONSerialization.jsonObject(with: data, options: [])
+        var data = try Data(contentsOf: fileURL)
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            data = Data(data.dropFirst(3))
+        }
+        let rawObject = try JSONSerialization.jsonObject(with: data, options: [.json5Allowed])
         guard let items = rawObject as? [[String: Any]] else {
             return ImportScanResult(sourceURL: fileURL, candidates: [])
         }
@@ -124,12 +127,9 @@ public enum WindTermImporter {
         let authMethod: AuthMethod = nonEmptyIdentity != nil ? .privateKey : (hasOneKey ? .password : .agent)
 
         let verifyFingerprint = item["ssh.verifyServerFingerprint"] as? Bool
-        let hostKeyPolicy: HostKeyPolicy
+        let hostKeyPolicy: HostKeyPolicy = .acceptNew
         if verifyFingerprint == false {
-            hostKeyPolicy = .ignore
-            warnings.append("已关闭主机指纹校验")
-        } else {
-            hostKeyPolicy = .acceptNew
+            warnings.append("原配置关闭了主机指纹校验，已安全调整为「首次信任」")
         }
 
         var keepAlive: KeepAliveConfig?
@@ -195,7 +195,7 @@ public enum WindTermImporter {
         return ImportCandidate(
             session: session,
             selectedByDefault: false,
-            warnings: [],
+            warnings: ["外部本地命令，请核实 Shell 路径与参数安全后再勾选"],
             isDuplicate: duplicate
         )
     }

@@ -416,7 +416,7 @@ struct FileRowMetadataView: View {
             if visible.showPermissions {
                 Text(permissionsText)
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
                     .lineLimit(1)
                     .frame(width: columnState.permissionsWidth, alignment: .leading)
             }
@@ -433,7 +433,7 @@ struct FileRowMetadataView: View {
             if visible.showModified {
                 Text(modifiedText)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
+                    .foregroundStyle(p.text2.swiftUIColor)
                     .lineLimit(1)
                     .frame(width: columnState.modifiedWidth, alignment: .leading)
             }

@@ -149,6 +149,7 @@ public struct VaultFileHeader: Equatable, Sendable {
     public static let v2MagicBytes: [UInt8] = Array("HTV2".utf8)
     public static let currentVersion: UInt16 = 1
     public static let defaultIterations: UInt32 = 600_000
+    public static let maxAllowedIterations: UInt32 = 2_000_000
     public static let headerByteCount = 54
 
     public let version: UInt16
@@ -166,7 +167,15 @@ public final class SealedSessionSecret: @unchecked Sendable {
     fileprivate init(masterPasswordBytes: [UInt8]) throws {
         let symmetricKey = SymmetricKey(size: .bits256)
         let keyData = symmetricKey.withUnsafeBytes { Array($0) }
-        let sealedBox = try AES.GCM.seal(Data(masterPasswordBytes), using: symmetricKey)
+        var plainData = Data(masterPasswordBytes)
+        defer {
+            plainData.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 {
+                    memset_s(base, ptr.count, 0, ptr.count)
+                }
+            }
+        }
+        let sealedBox = try AES.GCM.seal(plainData, using: symmetricKey)
         guard let combined = sealedBox.combined else {
             throw VaultError.cryptoFailure
         }
@@ -184,15 +193,23 @@ public final class SealedSessionSecret: @unchecked Sendable {
 
     public func clear() {
         lock.withLock {
-            if var bytes = keyBytes {
-                bytes.withUnsafeMutableBytes { ptr in
+            // D10: 原地清零，避免 `if var bytes = keyBytes` 触发 Swift CoW 仅清零副本。
+            if keyBytes != nil {
+                keyBytes!.withUnsafeMutableBytes { ptr in
                     if let base = ptr.baseAddress, ptr.count > 0 {
                         memset_s(base, ptr.count, 0, ptr.count)
                     }
                 }
                 keyBytes = nil
             }
-            combinedCiphertext = nil
+            if combinedCiphertext != nil {
+                combinedCiphertext!.withUnsafeMutableBytes { ptr in
+                    if let base = ptr.baseAddress, ptr.count > 0 {
+                        memset_s(base, ptr.count, 0, ptr.count)
+                    }
+                }
+                combinedCiphertext = nil
+            }
         }
     }
 
@@ -203,7 +220,14 @@ public final class SealedSessionSecret: @unchecked Sendable {
             }
             let key = SymmetricKey(data: keyBytes)
             let box = try AES.GCM.SealedBox(combined: combinedCiphertext)
-            let plainData = try AES.GCM.open(box, using: key)
+            var plainData = try AES.GCM.open(box, using: key)
+            defer {
+                plainData.withUnsafeMutableBytes { ptr in
+                    if let base = ptr.baseAddress, ptr.count > 0 {
+                        memset_s(base, ptr.count, 0, ptr.count)
+                    }
+                }
+            }
             return Array(plainData)
         }
     }
@@ -234,6 +258,7 @@ public final class CredentialVault: @unchecked Sendable {
     private struct LoadedVaultState {
         var credentials: [String: SessionCredentials]
         var dekBytes: [UInt8]?
+        var masterSlot: WrappedKeySlot?
         var recoverySlot: WrappedKeySlot?
     }
 
@@ -244,6 +269,7 @@ public final class CredentialVault: @unchecked Sendable {
     private var unlockedFlag = false
     private var masterPasswordBytes: [UInt8]?
     private var cachedDEKBytes: [UInt8]?
+    private var cachedMasterSlot: WrappedKeySlot?
     private var cachedRecoverySlot: WrappedKeySlot?
     private var cachedCredentials: [String: SessionCredentials] = [:]
 
@@ -284,12 +310,17 @@ public final class CredentialVault: @unchecked Sendable {
 
     /// 无需解锁即可读取当前保险库是否已配置恢复密钥（HTV1 旧文件返回 false）。
     public var hasRecoveryKey: Bool {
-        guard FileManager.default.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL),
-              let v2 = try? Self.parseV2File(from: data) else {
-            return false
+        lockObject.withLock {
+            if unlockedFlag {
+                return cachedRecoverySlot != nil
+            }
+            guard FileManager.default.fileExists(atPath: fileURL.path),
+                  let data = try? Data(contentsOf: fileURL),
+                  let v2 = try? Self.parseV2File(from: data) else {
+                return false
+            }
+            return v2.recoverySlot != nil
         }
-        return v2.recoverySlot != nil
     }
 
     /// 当前已解锁状态下保存的会话凭据条目数（锁定时返回 0）。
@@ -321,7 +352,7 @@ public final class CredentialVault: @unchecked Sendable {
                 iterations: iterations
             )
             let emptyMap: [String: SessionCredentials] = [:]
-            try writeLockedVaultV2(
+            let masterSlot = try writeLockedVaultV2(
                 credentials: emptyMap,
                 passwordBytes: passwordBytes,
                 dekBytes: dekBytes,
@@ -331,6 +362,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = passwordBytes
             cachedDEKBytes = dekBytes
+            cachedMasterSlot = masterSlot
             cachedRecoverySlot = recoverySlot
             cachedCredentials = emptyMap
             unlockedFlag = true
@@ -352,6 +384,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = passwordBytes
             cachedDEKBytes = state.dekBytes
+            cachedMasterSlot = state.masterSlot
             cachedRecoverySlot = state.recoverySlot
             cachedCredentials = state.credentials
             unlockedFlag = true
@@ -410,6 +443,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = Array(decryptedBytes)
             cachedDEKBytes = state.dekBytes
+            cachedMasterSlot = state.masterSlot
             cachedRecoverySlot = state.recoverySlot
             cachedCredentials = state.credentials
             unlockedFlag = true
@@ -428,9 +462,15 @@ public final class CredentialVault: @unchecked Sendable {
             var currentBytes = Array(current.utf8)
             defer { zeroizeBytes(&currentBytes) }
             let state = try readVault(from: fileURL, passwordBytes: currentBytes)
-            let dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
+            // 无恢复密钥槽位时顺带轮换全新 DEK；存在恢复密钥槽位时保留原 DEK 以保持已打印的恢复密钥持续有效。
+            let dekBytes: [UInt8]
+            if state.recoverySlot == nil {
+                dekBytes = try generateRandomDEKBytes()
+            } else {
+                dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
+            }
             let newBytes = Array(new.utf8)
-            try writeLockedVaultV2(
+            let newMasterSlot = try writeLockedVaultV2(
                 credentials: state.credentials,
                 passwordBytes: newBytes,
                 dekBytes: dekBytes,
@@ -440,6 +480,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = newBytes
             cachedDEKBytes = dekBytes
+            cachedMasterSlot = newMasterSlot
             cachedRecoverySlot = state.recoverySlot
             cachedCredentials = state.credentials
             unlockedFlag = true
@@ -470,7 +511,7 @@ public final class CredentialVault: @unchecked Sendable {
                 slotKind: "recovery",
                 iterations: iterations
             )
-            try writeLockedVaultV2(
+            let masterSlot = try writeLockedVaultV2(
                 credentials: state.credentials,
                 passwordBytes: currentBytes,
                 dekBytes: dekBytes,
@@ -480,6 +521,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = currentBytes
             cachedDEKBytes = dekBytes
+            cachedMasterSlot = masterSlot
             cachedRecoverySlot = newRecoverySlot
             cachedCredentials = state.credentials
             unlockedFlag = true
@@ -550,7 +592,7 @@ public final class CredentialVault: @unchecked Sendable {
                 iterations: iterations
             )
             let newPasswordBytes = Array(newMasterPassword.utf8)
-            try writeLockedVaultV2(
+            let newMasterSlot = try writeLockedVaultV2(
                 credentials: credentials,
                 passwordBytes: newPasswordBytes,
                 dekBytes: newDEKBytes,
@@ -561,6 +603,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = newPasswordBytes
             cachedDEKBytes = newDEKBytes
+            cachedMasterSlot = newMasterSlot
             cachedRecoverySlot = newRecoverySlot
             cachedCredentials = credentials
             unlockedFlag = true
@@ -607,6 +650,22 @@ public final class CredentialVault: @unchecked Sendable {
             }
     }
 
+    /// 仅校验指定加密备份文件与原主密码是否可成功解密（不修改当前磁盘或内存状态）。
+    public func verifyBackup(at backupURL: URL, masterPassword: String) throws {
+        guard !masterPassword.isEmpty else {
+            throw VaultError.emptyPassword
+        }
+        try lockObject.withLock {
+            var passwordBytes = Array(masterPassword.utf8)
+            defer { zeroizeBytes(&passwordBytes) }
+            var state = try readVault(from: backupURL, passwordBytes: passwordBytes)
+            if state.dekBytes != nil {
+                zeroizeBytes(&state.dekBytes!)
+                state.dekBytes = nil
+            }
+        }
+    }
+
     /// 从指定的加密 `.bak` 文件验证原主密码后无损恢复保险库（兼容 HTV1 与 HTV2；若当前已有 vault.bin 先自动归档）。
     public func restoreVaultFromBackup(backupURL: URL, masterPassword: String) throws {
         guard !masterPassword.isEmpty else {
@@ -622,7 +681,7 @@ public final class CredentialVault: @unchecked Sendable {
                 _ = try archiveExistingVaultLocked()
             }
 
-            try writeLockedVaultV2(
+            let restoredMasterSlot = try writeLockedVaultV2(
                 credentials: state.credentials,
                 passwordBytes: passwordBytes,
                 dekBytes: dekBytes,
@@ -632,6 +691,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = passwordBytes
             cachedDEKBytes = dekBytes
+            cachedMasterSlot = restoredMasterSlot
             cachedRecoverySlot = state.recoverySlot
             cachedCredentials = state.credentials
             unlockedFlag = true
@@ -648,7 +708,7 @@ public final class CredentialVault: @unchecked Sendable {
         }
     }
 
-    /// 写入或清除指定会话的凭据（每次写入都会生成全新 salt 与 nonce，并保留已配置的恢复密钥）。
+    /// 写入或清除指定会话的凭据（HTV2 下复用已缓存 DEK 与主密码槽位，仅生成新 payload nonce，避免日常写入重跑 PBKDF2）。
     public func setCredentials(_ credentials: SessionCredentials?, for sessionID: UUID) throws {
         try lockObject.withLock {
             guard unlockedFlag, let passwordBytes = masterPasswordBytes else {
@@ -662,15 +722,25 @@ public final class CredentialVault: @unchecked Sendable {
             } else {
                 next.removeValue(forKey: sessionID.uuidString)
             }
-            let dekBytes = try cachedDEKBytes ?? generateRandomDEKBytes()
-            try writeLockedVaultV2(
-                credentials: next,
-                passwordBytes: passwordBytes,
-                dekBytes: dekBytes,
-                recoverySlot: cachedRecoverySlot,
-                iterations: iterations
-            )
-            cachedDEKBytes = dekBytes
+            if let dekBytes = cachedDEKBytes, let masterSlot = cachedMasterSlot {
+                try writeLockedVaultV2(
+                    credentials: next,
+                    dekBytes: dekBytes,
+                    masterSlot: masterSlot,
+                    recoverySlot: cachedRecoverySlot
+                )
+            } else {
+                let dekBytes = try cachedDEKBytes ?? generateRandomDEKBytes()
+                let newMasterSlot = try writeLockedVaultV2(
+                    credentials: next,
+                    passwordBytes: passwordBytes,
+                    dekBytes: dekBytes,
+                    recoverySlot: cachedRecoverySlot,
+                    iterations: iterations
+                )
+                cachedDEKBytes = dekBytes
+                cachedMasterSlot = newMasterSlot
+            }
             cachedCredentials = next
         }
     }
@@ -688,15 +758,25 @@ public final class CredentialVault: @unchecked Sendable {
             existing.updatedAt = Date()
             var next = cachedCredentials
             next[targetID.uuidString] = existing
-            let dekBytes = try cachedDEKBytes ?? generateRandomDEKBytes()
-            try writeLockedVaultV2(
-                credentials: next,
-                passwordBytes: passwordBytes,
-                dekBytes: dekBytes,
-                recoverySlot: cachedRecoverySlot,
-                iterations: iterations
-            )
-            cachedDEKBytes = dekBytes
+            if let dekBytes = cachedDEKBytes, let masterSlot = cachedMasterSlot {
+                try writeLockedVaultV2(
+                    credentials: next,
+                    dekBytes: dekBytes,
+                    masterSlot: masterSlot,
+                    recoverySlot: cachedRecoverySlot
+                )
+            } else {
+                let dekBytes = try cachedDEKBytes ?? generateRandomDEKBytes()
+                let newMasterSlot = try writeLockedVaultV2(
+                    credentials: next,
+                    passwordBytes: passwordBytes,
+                    dekBytes: dekBytes,
+                    recoverySlot: cachedRecoverySlot,
+                    iterations: iterations
+                )
+                cachedDEKBytes = dekBytes
+                cachedMasterSlot = newMasterSlot
+            }
             cachedCredentials = next
             return true
         }
@@ -713,19 +793,21 @@ public final class CredentialVault: @unchecked Sendable {
 
     /// 读取文件头信息（无需解锁，兼容 HTV1 与 HTV2）。
     public func readHeader() throws -> VaultFileHeader {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            throw VaultError.notInitialized
+        try lockObject.withLock {
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                throw VaultError.notInitialized
+            }
+            let data = try Data(contentsOf: fileURL)
+            if let v2 = try Self.parseV2File(from: data) {
+                return VaultFileHeader(
+                    version: 2,
+                    iterations: v2.masterSlot.iterations,
+                    salt: v2.masterSlot.salt,
+                    nonce: v2.masterSlot.nonce
+                )
+            }
+            return try Self.parseHeader(from: data)
         }
-        let data = try Data(contentsOf: fileURL)
-        if let v2 = try Self.parseV2File(from: data) {
-            return VaultFileHeader(
-                version: 2,
-                iterations: v2.masterSlot.iterations,
-                salt: v2.masterSlot.salt,
-                nonce: v2.masterSlot.nonce
-            )
-        }
-        return try Self.parseHeader(from: data)
     }
 
     // MARK: - 内部实现
@@ -745,6 +827,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeBytes(&cachedDEKBytes!)
             cachedDEKBytes = nil
         }
+        cachedMasterSlot = nil
         cachedRecoverySlot = nil
     }
 
@@ -801,7 +884,10 @@ public final class CredentialVault: @unchecked Sendable {
         slotKind: String,
         failureError: VaultError
     ) throws -> [UInt8] {
-        guard slot.iterations > 0, slot.wrappedDEK.count == 48, slot.salt.count == 32 else {
+        guard slot.iterations > 0,
+              slot.iterations <= VaultFileHeader.maxAllowedIterations,
+              slot.wrappedDEK.count == 48,
+              slot.salt.count == 32 else {
             throw VaultError.corruptedFile
         }
         let gcmNonce: AES.GCM.Nonce
@@ -858,11 +944,18 @@ public final class CredentialVault: @unchecked Sendable {
             throw VaultError.corruptedFile
         }
         let dek = SymmetricKey(data: dekBytes)
-        let plaintext: Data
+        var plaintext: Data
         do {
             plaintext = try AES.GCM.open(sealedBox, using: dek, authenticating: Self.payloadV2AAD)
         } catch {
             throw VaultError.corruptedFile
+        }
+        defer {
+            plaintext.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 {
+                    memset_s(base, ptr.count, 0, ptr.count)
+                }
+            }
         }
         do {
             let decoder = JSONDecoder()
@@ -894,7 +987,12 @@ public final class CredentialVault: @unchecked Sendable {
                 ciphertextAndTag: v2.payloadCiphertext,
                 dekBytes: dekBytes
             )
-            return LoadedVaultState(credentials: credentials, dekBytes: dekBytes, recoverySlot: v2.recoverySlot)
+            return LoadedVaultState(
+                credentials: credentials,
+                dekBytes: dekBytes,
+                masterSlot: v2.masterSlot,
+                recoverySlot: v2.recoverySlot
+            )
         }
 
         let header = try Self.parseHeader(from: data)
@@ -936,18 +1034,40 @@ public final class CredentialVault: @unchecked Sendable {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let envelope = try decoder.decode(VaultEnvelope.self, from: plaintext)
-            return LoadedVaultState(credentials: envelope.credentials, dekBytes: nil, recoverySlot: nil)
+            return LoadedVaultState(credentials: envelope.credentials, dekBytes: nil, masterSlot: nil, recoverySlot: nil)
         } catch {
             throw VaultError.corruptedFile
         }
     }
 
+    @discardableResult
     private func writeLockedVaultV2(
         credentials: [String: SessionCredentials],
         passwordBytes: [UInt8],
         dekBytes: [UInt8],
         recoverySlot: WrappedKeySlot?,
         iterations: UInt32
+    ) throws -> WrappedKeySlot {
+        let masterSlot = try wrapDEK(
+            dekBytes: dekBytes,
+            keyInputBytes: passwordBytes,
+            slotKind: "master",
+            iterations: iterations
+        )
+        try writeLockedVaultV2(
+            credentials: credentials,
+            dekBytes: dekBytes,
+            masterSlot: masterSlot,
+            recoverySlot: recoverySlot
+        )
+        return masterSlot
+    }
+
+    private func writeLockedVaultV2(
+        credentials: [String: SessionCredentials],
+        dekBytes: [UInt8],
+        masterSlot: WrappedKeySlot,
+        recoverySlot: WrappedKeySlot?
     ) throws {
         guard dekBytes.count == 32 else {
             throw VaultError.cryptoFailure
@@ -960,17 +1080,17 @@ public final class CredentialVault: @unchecked Sendable {
         )
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dirURL.path)
 
-        let masterSlot = try wrapDEK(
-            dekBytes: dekBytes,
-            keyInputBytes: passwordBytes,
-            slotKind: "master",
-            iterations: iterations
-        )
-
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let plaintext = try encoder.encode(VaultEnvelope(version: 2, credentials: credentials))
+        var plaintext = try encoder.encode(VaultEnvelope(version: 2, credentials: credentials))
+        defer {
+            plaintext.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress, ptr.count > 0 {
+                    memset_s(base, ptr.count, 0, ptr.count)
+                }
+            }
+        }
 
         let payloadNonce = AES.GCM.Nonce()
         let payloadNonceData = Data(payloadNonce)
@@ -995,8 +1115,7 @@ public final class CredentialVault: @unchecked Sendable {
         fileData.append(contentsOf: VaultFileHeader.v2MagicBytes)
         fileData.append(jsonData)
 
-        try fileData.write(to: fileURL, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        try SafeJSONBackup.writePrivateFileAtomically(data: fileData, to: fileURL, excludeFromBackup: true)
     }
 
     private func archiveExistingVaultLocked() throws -> URL {
@@ -1006,6 +1125,7 @@ public final class CredentialVault: @unchecked Sendable {
             attributes: [.posixPermissions: 0o700]
         )
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: backupDirectoryURL.path)
+        SafeJSONBackup.excludeFromBackup(backupDirectoryURL)
 
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -1085,7 +1205,7 @@ public final class CredentialVault: @unchecked Sendable {
             | (UInt32(data[7]) << 16)
             | (UInt32(data[8]) << 8)
             | UInt32(data[9])
-        guard iterations > 0 else {
+        guard iterations > 0, iterations <= VaultFileHeader.maxAllowedIterations else {
             throw VaultError.corruptedFile
         }
         let salt = Data(data[10 ..< 42])

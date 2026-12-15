@@ -55,12 +55,16 @@ public struct GitHubReleasePayload: Codable, Equatable, Sendable {
     public let name: String?
     public let body: String?
     public let htmlURL: String
+    public let draft: Bool?
+    public let prerelease: Bool?
 
     enum CodingKeys: String, CodingKey {
         case tagName = "tag_name"
         case name
         case body
         case htmlURL = "html_url"
+        case draft
+        case prerelease
     }
 }
 
@@ -72,15 +76,44 @@ public enum UpdateCheckResult: Equatable, Sendable {
 }
 
 public enum UpdateChecker {
-    public static func evaluate(currentVersionString: String, releaseJSONData: Data) throws -> UpdateCheckResult {
+    /// 校验发布链接仅允许 HTTPS 且指向 github.com（若指定 repository，需归属同一仓库路径）。
+    public static func isTrustedReleaseURL(_ url: URL, repository: String? = nil) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com" else {
+            return false
+        }
+        if let repository {
+            let trimmed = repository.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let expectedPrefix = "/\(trimmed.lowercased())/"
+                guard url.path.lowercased().hasPrefix(expectedPrefix) else {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    public static func evaluate(
+        currentVersionString: String,
+        releaseJSONData: Data,
+        repository: String? = nil
+    ) throws -> UpdateCheckResult {
         guard let current = SemanticVersion(currentVersionString) else {
             return .failed("无法解析当前版本号：\(currentVersionString)")
         }
         let payload = try JSONDecoder().decode(GitHubReleasePayload.self, from: releaseJSONData)
+        if payload.draft == true || payload.prerelease == true {
+            return .upToDate(current: current)
+        }
         guard let latest = SemanticVersion(payload.tagName) else {
             return .failed("无法解析远程发布版本号：\(payload.tagName)")
         }
-        if latest > current, let url = URL(string: payload.htmlURL) {
+        if latest > current {
+            guard let url = URL(string: payload.htmlURL),
+                  isTrustedReleaseURL(url, repository: repository) else {
+                return .failed("远程发布链接未通过安全域名校验")
+            }
             return .updateAvailable(
                 current: current,
                 latest: latest,
@@ -118,9 +151,16 @@ public enum UpdateChecker {
                 if http.statusCode == 404 {
                     return .failed("未找到 Release 发布记录（HTTP 404）")
                 }
+                if http.statusCode == 403 || http.statusCode == 429 {
+                    return .failed("GitHub API 请求过于频繁（HTTP \(http.statusCode)），请稍后再试或直接访问仓库页面")
+                }
                 return .failed("检查更新请求返回 HTTP \(http.statusCode)")
             }
-            return try evaluate(currentVersionString: currentVersionString, releaseJSONData: data)
+            return try evaluate(
+                currentVersionString: currentVersionString,
+                releaseJSONData: data,
+                repository: trimmedRepo
+            )
         } catch {
             return .failed(error.localizedDescription)
         }

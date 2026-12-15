@@ -94,9 +94,7 @@ struct EditorDiffSheetView: View {
                 Button("以当前内容覆盖远端") {
                     isConfirmingForceOverwrite = true
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.warning.swiftUIColor)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .warning))
             }
         }
         .padding(16)

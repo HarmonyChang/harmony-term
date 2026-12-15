@@ -58,6 +58,7 @@ public final class SFTPClient: @unchecked Sendable {
     private var nextRequestIDValue: UInt32 = 1
     private var initContinuation: CheckedContinuation<SFTPRawPacket, Error>?
     private var pendingRequests: [UInt32: CheckedContinuation<SFTPRawPacket, Error>] = [:]
+    private var connecting = false
     private var connected = false
     private var closed = false
     private var serverExtensions: [String: String] = [:]
@@ -85,9 +86,20 @@ public final class SFTPClient: @unchecked Sendable {
     }
 
     public func connect() async throws {
-        let (already, currentConfig) = stateLock.withLock { (connected, configuration) }
-        if already {
-            throw SFTPError.alreadyConnected
+        let currentConfig: SFTPLaunchConfiguration = try stateLock.withLock {
+            if connected || connecting {
+                throw SFTPError.alreadyConnected
+            }
+            connecting = true
+            return configuration
+        }
+        var didCompleteConnect = false
+        defer {
+            if !didCompleteConnect {
+                stateLock.withLock {
+                    connecting = false
+                }
+            }
         }
 
         let proc = Process()
@@ -175,24 +187,32 @@ public final class SFTPClient: @unchecked Sendable {
             throw SFTPError.protocolViolation("Expected SSH_FXP_VERSION, got packet type \(versionPacket.typeRaw)")
         }
 
-        var reader = SFTPBufferReader(data: versionPacket.payload)
-        let serverVersion = try reader.readUInt32()
-        guard serverVersion >= 3 else {
-            await close()
-            throw SFTPError.unsupportedVersion(serverVersion)
-        }
+        let parsedExtensions: [String: String]
+        do {
+            var reader = SFTPBufferReader(data: versionPacket.payload)
+            let serverVersion = try reader.readUInt32()
+            guard serverVersion >= 3 else {
+                throw SFTPError.unsupportedVersion(serverVersion)
+            }
 
-        var parsedExtensions: [String: String] = [:]
-        while reader.remainingBytes > 0 {
-            let name = try reader.readString()
-            let value = try reader.readString()
-            parsedExtensions[name] = value
+            var extMap: [String: String] = [:]
+            while reader.remainingBytes > 0 {
+                let name = try reader.readString()
+                let value = try reader.readString()
+                extMap[name] = value
+            }
+            parsedExtensions = extMap
+        } catch {
+            await close()
+            throw error
         }
 
         stateLock.withLock {
             self.serverExtensions = parsedExtensions
             self.connected = true
+            self.connecting = false
         }
+        didCompleteConnect = true
     }
 
     public func close() async {
@@ -275,26 +295,52 @@ public final class SFTPClient: @unchecked Sendable {
             throw error
         }
 
-        var result: [SFTPDirectoryEntry] = []
-        result.reserveCapacity(rawItems.count)
-        for item in rawItems {
-            let fullPath = SFTPPath.joining(normalizedDir, name: item.name)
-            var symlinkTarget: String?
-            var targetIsDir = false
-            if resolveSymlinkTargets, item.attrs.isSymlink {
-                symlinkTarget = try? await readLink(fullPath)
-                if let targetAttrs = try? await stat(fullPath) {
-                    targetIsDir = targetAttrs.isDirectory
+        var symlinkResolutions: [Int: (target: String?, targetIsDir: Bool)] = [:]
+        if resolveSymlinkTargets {
+            let symlinkIndices = rawItems.enumerated().compactMap { idx, item in
+                item.attrs.isSymlink ? idx : nil
+            }
+            if !symlinkIndices.isEmpty {
+                let maxConcurrent = 16
+                symlinkResolutions = await withTaskGroup(of: (Int, String?, Bool).self) { group in
+                    var nextIndex = 0
+                    var inFlight = 0
+                    var resolved: [Int: (String?, Bool)] = [:]
+                    while nextIndex < symlinkIndices.count || inFlight > 0 {
+                        while inFlight < maxConcurrent && nextIndex < symlinkIndices.count {
+                            let idx = symlinkIndices[nextIndex]
+                            let fullPath = SFTPPath.joining(normalizedDir, name: rawItems[idx].name)
+                            nextIndex += 1
+                            inFlight += 1
+                            group.addTask {
+                                let target = try? await self.readLink(fullPath)
+                                let isDir = (try? await self.stat(fullPath).isDirectory) ?? false
+                                return (idx, target, isDir)
+                            }
+                        }
+                        if inFlight > 0, let item = await group.next() {
+                            resolved[item.0] = (item.1, item.2)
+                            inFlight -= 1
+                        }
+                    }
+                    return resolved
                 }
             }
+        }
+
+        var result: [SFTPDirectoryEntry] = []
+        result.reserveCapacity(rawItems.count)
+        for (idx, item) in rawItems.enumerated() {
+            let fullPath = SFTPPath.joining(normalizedDir, name: item.name)
+            let linkInfo = symlinkResolutions[idx]
             result.append(
                 SFTPDirectoryEntry(
                     name: item.name,
                     path: fullPath,
                     longName: item.longName,
                     attributes: item.attrs,
-                    symlinkTarget: symlinkTarget,
-                    symlinkTargetIsDirectory: targetIsDir
+                    symlinkTarget: linkInfo?.target,
+                    symlinkTargetIsDirectory: linkInfo?.targetIsDir ?? false
                 )
             )
         }
@@ -525,53 +571,186 @@ public final class SFTPClient: @unchecked Sendable {
         }
     }
 
+    public static func partPath(for remotePath: String) -> String {
+        let normalized = SFTPPath.normalized(remotePath)
+        let parent = SFTPPath.parent(of: normalized)
+        let name = SFTPPath.lastComponent(of: normalized)
+        return SFTPPath.joining(parent, name: ".\(name).ht-part")
+    }
+
+    public static func localPartURL(for localURL: URL) -> URL {
+        let standardized = localURL.standardizedFileURL
+        let parent = standardized.deletingLastPathComponent()
+        let name = standardized.lastPathComponent
+        return parent.appendingPathComponent(".\(name).ht-part", isDirectory: false)
+    }
+
+    /// 原子安全写回远端文件：普通文件写同目录隐藏临时文件 → fsetstat 还原权限 → posix-rename 原子覆盖；
+    /// 若目标为符号链接或父目录不可写，则回退原地写并按需先保存 `.bak` 备份。
+    public func writeFileSafely(
+        data: Data,
+        to path: String,
+        permissions: UInt32? = nil,
+        fallbackBackupData: Data? = nil
+    ) async throws {
+        let normalized = SFTPPath.normalized(path)
+        let existingLStat = try? await lstat(normalized)
+
+        if existingLStat?.isSymlink == true {
+            let targetStat = try? await stat(normalized)
+            let targetMode = (permissions ?? targetStat?.unixMode).map { $0 & 0o7777 }
+            if let backup = fallbackBackupData, !backup.isEmpty {
+                try? await writeInPlace(data: backup, to: normalized + ".bak", permissions: targetMode)
+            }
+            try await writeInPlace(data: data, to: normalized, permissions: targetMode)
+            return
+        }
+
+        let effectiveMode = (permissions ?? existingLStat?.unixMode).map { $0 & 0o7777 }
+        let parent = SFTPPath.parent(of: normalized)
+        let name = SFTPPath.lastComponent(of: normalized)
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        let tempPath = SFTPPath.joining(parent, name: ".\(name).ht-tmp-\(suffix)")
+
+        do {
+            let ownershipPreserved = try await writeDataAtomicallyToTemp(
+                data: data,
+                tempPath: tempPath,
+                permissions: effectiveMode,
+                expectedOwner: existingLStat.flatMap { stat in
+                    guard let uid = stat.uid, let gid = stat.gid else { return nil }
+                    return (uid, gid)
+                }
+            )
+            if !ownershipPreserved, existingLStat != nil {
+                // 非 root 编辑他人所有但当前用户可写的文件时，rename 会改变属主/属组，回退原地写入以保留原属主与 inode。
+                try? await removeFile(tempPath)
+                if let backup = fallbackBackupData, !backup.isEmpty {
+                    try? await writeInPlace(data: backup, to: normalized + ".bak", permissions: effectiveMode)
+                }
+                try await writeInPlace(data: data, to: normalized, permissions: effectiveMode)
+                return
+            }
+            try await rename(from: tempPath, to: normalized)
+        } catch let sftpErr as SFTPError {
+            try? await removeFile(tempPath)
+            let nonPOSIXRenameOverwriteFailure: Bool = {
+                if case .status(let code, _, _) = sftpErr,
+                   code == .failure,
+                   extensions["posix-rename@openssh.com"] == nil {
+                    return true
+                }
+                return false
+            }()
+            if existingLStat != nil,
+               case let .status(code, _, _) = sftpErr,
+               (code == .permissionDenied || code == .opUnsupported || nonPOSIXRenameOverwriteFailure) {
+                if let backup = fallbackBackupData, !backup.isEmpty {
+                    try? await writeInPlace(data: backup, to: normalized + ".bak", permissions: effectiveMode)
+                }
+                try await writeInPlace(data: data, to: normalized, permissions: effectiveMode)
+                return
+            }
+            throw sftpErr
+        } catch {
+            try? await removeFile(tempPath)
+            throw error
+        }
+    }
+
+    /// 写入临时文件并尽量还原权限与属主/属组；返回是否与目标原属主/属组一致。
+    private func writeDataAtomicallyToTemp(
+        data: Data,
+        tempPath: String,
+        permissions: UInt32?,
+        expectedOwner: (uid: UInt32, gid: UInt32)? = nil
+    ) async throws -> Bool {
+        let maskedMode = permissions.map { $0 & 0o7777 }
+        let handle = try await openFile(tempPath, flags: [.write, .creat, .trunc, .excl], permissions: maskedMode)
+        do {
+            try await writeAllChunks(data: data, handle: handle)
+            var ownershipMatches = true
+            if let expectedOwner,
+               let tempStat = try? await fstatHandle(handle),
+               let tempUID = tempStat.uid,
+               let tempGID = tempStat.gid,
+               (tempUID != expectedOwner.uid || tempGID != expectedOwner.gid) {
+                try? await fsetstatHandle(
+                    handle,
+                    attributes: SFTPFileAttributes(
+                        uid: expectedOwner.uid,
+                        gid: expectedOwner.gid,
+                        permissions: maskedMode
+                    )
+                )
+                if let postStat = try? await fstatHandle(handle),
+                   let postUID = postStat.uid,
+                   let postGID = postStat.gid {
+                    ownershipMatches = (postUID == expectedOwner.uid && postGID == expectedOwner.gid)
+                } else {
+                    ownershipMatches = false
+                }
+            } else if let maskedMode {
+                try? await fsetstatHandle(handle, attributes: SFTPFileAttributes(permissions: maskedMode))
+            }
+            try await closeHandle(handle)
+            return ownershipMatches
+        } catch {
+            try? await closeHandle(handle)
+            throw error
+        }
+    }
+
     public func writeInPlace(data: Data, to path: String, permissions: UInt32? = nil) async throws {
         let maskedMode = permissions.map { $0 & 0o7777 }
         let handle = try await openFile(path, flags: [.write, .creat, .trunc], permissions: maskedMode)
         do {
-            if !data.isEmpty {
-                let chunkSize = Self.defaultChunkSize
-                if data.count <= chunkSize * 2 {
-                    var offset = 0
-                    while offset < data.count {
-                        try Task.checkCancellation()
-                        let end = min(offset + chunkSize, data.count)
-                        let chunk = data.subdata(in: offset..<end)
-                        try await writeChunk(handle: handle, offset: UInt64(offset), data: chunk)
-                        offset = end
-                    }
-                } else {
-                    try await withThrowingTaskGroup(of: Void.self) { group in
-                        var nextOffset = 0
-                        var inFlight = 0
-                        while nextOffset < data.count || inFlight > 0 {
-                            while inFlight < Self.defaultMaxInFlight && nextOffset < data.count {
-                                try Task.checkCancellation()
-                                let offset = nextOffset
-                                let end = min(offset + chunkSize, data.count)
-                                let chunk = data.subdata(in: offset..<end)
-                                nextOffset = end
-                                inFlight += 1
-
-                                group.addTask {
-                                    try await self.writeChunk(handle: handle, offset: UInt64(offset), data: chunk)
-                                }
-                            }
-                            if inFlight > 0 {
-                                try await group.next()
-                                inFlight -= 1
-                            }
-                        }
-                    }
-                }
+            try await writeAllChunks(data: data, handle: handle)
+            if let maskedMode {
+                try? await fsetstatHandle(handle, attributes: SFTPFileAttributes(permissions: maskedMode))
             }
             try await closeHandle(handle)
-            if let maskedMode {
-                try? await setPermissions(maskedMode, at: path)
-            }
         } catch {
             try? await closeHandle(handle)
             throw error
+        }
+    }
+
+    private func writeAllChunks(data: Data, handle: Data) async throws {
+        guard !data.isEmpty else { return }
+        let chunkSize = Self.defaultChunkSize
+        if data.count <= chunkSize * 2 {
+            var offset = 0
+            while offset < data.count {
+                try Task.checkCancellation()
+                let end = min(offset + chunkSize, data.count)
+                let chunk = data.subdata(in: offset..<end)
+                try await writeChunk(handle: handle, offset: UInt64(offset), data: chunk)
+                offset = end
+            }
+        } else {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                var nextOffset = 0
+                var inFlight = 0
+                while nextOffset < data.count || inFlight > 0 {
+                    while inFlight < Self.defaultMaxInFlight && nextOffset < data.count {
+                        try Task.checkCancellation()
+                        let offset = nextOffset
+                        let end = min(offset + chunkSize, data.count)
+                        let chunk = data.subdata(in: offset..<end)
+                        nextOffset = end
+                        inFlight += 1
+
+                        group.addTask {
+                            try await self.writeChunk(handle: handle, offset: UInt64(offset), data: chunk)
+                        }
+                    }
+                    if inFlight > 0 {
+                        try await group.next()
+                        inFlight -= 1
+                    }
+                }
+            }
         }
     }
 
@@ -579,31 +758,50 @@ public final class SFTPClient: @unchecked Sendable {
         remotePath: String,
         to localURL: URL,
         resumeOffset: UInt64 = 0,
+        usePartFile: Bool = true,
         chunkSize: Int = SFTPClient.defaultChunkSize,
         maxInFlight: Int = SFTPClient.defaultMaxInFlight,
         progress: (@Sendable (UInt64, UInt64) -> Void)? = nil
     ) async throws {
         let effectiveChunk = max(4096, chunkSize)
         let effectiveWindow = max(1, min(256, maxInFlight))
+        let targetURL = localURL.standardizedFileURL
+        let writeURL = usePartFile ? Self.localPartURL(for: targetURL) : targetURL
 
         let handle = try await openFile(remotePath, flags: [.read])
         var localFD: Int32 = -1
         do {
             let attrs = try await fstatHandle(handle)
-            let parentDir = localURL.deletingLastPathComponent()
+            let parentDir = targetURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
             let openFlags: Int32 = resumeOffset > 0 ? (O_WRONLY | O_CREAT) : (O_WRONLY | O_CREAT | O_TRUNC)
-            localFD = Darwin.open(localURL.path, openFlags, mode_t(0o644))
+            let initialMode = mode_t((attrs.unixMode ?? 0o644) & 0o777)
+            localFD = Darwin.open(writeURL.path, openFlags, initialMode == 0 ? mode_t(0o644) : initialMode)
             guard localFD >= 0 else {
                 let errText = String(cString: strerror(errno))
                 throw SFTPError.localIO("无法打开本地文件写入：\(errText)")
             }
 
             let totalSize = attrs.size ?? 0
-            if resumeOffset > 0, totalSize > 0, resumeOffset >= totalSize {
+            if resumeOffset > 0, let knownSize = attrs.size, resumeOffset > knownSize {
+                throw SFTPError.localIO("断点续传偏移（\(resumeOffset)）超出远端文件当前大小（\(knownSize)），请重新下载")
+            }
+            if resumeOffset > 0, totalSize > 0, resumeOffset == totalSize {
+                if let mode = attrs.unixMode {
+                    _ = Darwin.fchmod(localFD, mode_t(mode & 0o777))
+                }
                 Darwin.close(localFD)
                 localFD = -1
+                if let mtime = attrs.modificationTime {
+                    try? FileManager.default.setAttributes(
+                        [.modificationDate: Date(timeIntervalSince1970: TimeInterval(mtime))],
+                        ofItemAtPath: writeURL.path
+                    )
+                }
+                if usePartFile {
+                    try finalizeLocalPartFile(partURL: writeURL, targetURL: targetURL)
+                }
                 try await closeHandle(handle)
                 progress?(totalSize, totalSize)
                 return
@@ -611,8 +809,20 @@ public final class SFTPClient: @unchecked Sendable {
 
             if let exactSize = attrs.size {
                 if exactSize == resumeOffset {
+                    if let mode = attrs.unixMode {
+                        _ = Darwin.fchmod(localFD, mode_t(mode & 0o777))
+                    }
                     Darwin.close(localFD)
                     localFD = -1
+                    if let mtime = attrs.modificationTime {
+                        try? FileManager.default.setAttributes(
+                            [.modificationDate: Date(timeIntervalSince1970: TimeInterval(mtime))],
+                            ofItemAtPath: writeURL.path
+                        )
+                    }
+                    if usePartFile {
+                        try finalizeLocalPartFile(partURL: writeURL, targetURL: targetURL)
+                    }
                     try await closeHandle(handle)
                     progress?(exactSize, exactSize)
                     return
@@ -649,6 +859,16 @@ public final class SFTPClient: @unchecked Sendable {
                         }
                     }
                 }
+
+                let expectedWritten = exactSize - resumeOffset
+                guard tracker.writtenDelta == expectedWritten else {
+                    throw SFTPError.localIO("下载字节校验失败（预期 \(expectedWritten) 字节，实际写入 \(tracker.writtenDelta) 字节）")
+                }
+                if let postAttrs = try? await fstatHandle(handle),
+                   let postSize = postAttrs.size,
+                   postSize < exactSize {
+                    throw SFTPError.localIO("远端文件在下载期间被截断（初始 \(exactSize) 字节，当前 \(postSize) 字节）")
+                }
             } else {
                 // Unknown size fallback: sequential stream until EOF.
                 var offset = resumeOffset
@@ -663,14 +883,29 @@ public final class SFTPClient: @unchecked Sendable {
                 }
             }
 
+            if let mode = attrs.unixMode {
+                _ = Darwin.fchmod(localFD, mode_t(mode & 0o777))
+            }
             Darwin.close(localFD)
             localFD = -1
+            if let mtime = attrs.modificationTime {
+                try? FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: TimeInterval(mtime))],
+                    ofItemAtPath: writeURL.path
+                )
+            }
             try await closeHandle(handle)
+            if usePartFile {
+                try finalizeLocalPartFile(partURL: writeURL, targetURL: targetURL)
+            }
         } catch {
             if localFD >= 0 {
                 Darwin.close(localFD)
             }
             try? await closeHandle(handle)
+            if usePartFile && isExplicitCancellation(error) {
+                try? FileManager.default.removeItem(at: writeURL)
+            }
             throw error
         }
     }
@@ -679,12 +914,23 @@ public final class SFTPClient: @unchecked Sendable {
         localURL: URL,
         to remotePath: String,
         resumeOffset: UInt64 = 0,
+        usePartFile: Bool = true,
         chunkSize: Int = SFTPClient.defaultChunkSize,
         maxInFlight: Int = SFTPClient.defaultMaxInFlight,
         progress: (@Sendable (UInt64, UInt64) -> Void)? = nil
     ) async throws {
         let effectiveChunk = max(4096, chunkSize)
         let effectiveWindow = max(1, min(256, maxInFlight))
+        let normalizedRemote = SFTPPath.normalized(remotePath)
+        // 目标是符号链接时，不使用临时文件覆盖替换，改为穿透写入以保留符号链接本身。
+        let targetIsSymlink: Bool
+        if usePartFile {
+            targetIsSymlink = (try? await lstat(normalizedRemote))?.isSymlink == true
+        } else {
+            targetIsSymlink = false
+        }
+        let effectiveUsePartFile = usePartFile && !targetIsSymlink
+        let writePath = effectiveUsePartFile ? Self.partPath(for: normalizedRemote) : normalizedRemote
 
         var localFD = Darwin.open(localURL.path, O_RDONLY)
         guard localFD >= 0 else {
@@ -705,17 +951,28 @@ public final class SFTPClient: @unchecked Sendable {
         }
 
         let totalSize = UInt64(max(0, st.st_size))
-        let permissions = UInt32(st.st_mode & 0o777)
+        let permissions = UInt32(st.st_mode & 0o7777)
+        let effectivePermissions: UInt32 = (permissions & 0o777) == 0 ? 0o644 : permissions
+        let atime = UInt32(clamping: max(0, st.st_atimespec.tv_sec))
+        let mtime = UInt32(clamping: max(0, st.st_mtimespec.tv_sec))
 
         let flags: SFTPOpenFlags = resumeOffset > 0 ? [.write, .creat] : [.write, .creat, .trunc]
         var handle: Data?
         let fd = localFD
         do {
-            let openedHandle = try await openFile(remotePath, flags: flags, permissions: permissions == 0 ? 0o644 : permissions)
+            let openedHandle = try await openFile(writePath, flags: flags, permissions: effectivePermissions)
             handle = openedHandle
 
             if resumeOffset >= totalSize {
+                try? await fsetstatHandle(
+                    openedHandle,
+                    attributes: SFTPFileAttributes(permissions: effectivePermissions, accessTime: atime, modificationTime: mtime)
+                )
                 try await closeHandle(openedHandle)
+                handle = nil
+                if effectiveUsePartFile {
+                    try await finalizeRemotePartFile(partPath: writePath, targetPath: normalizedRemote)
+                }
                 progress?(totalSize, totalSize)
                 return
             }
@@ -732,6 +989,9 @@ public final class SFTPClient: @unchecked Sendable {
                         let offset = nextOffset
                         let readCount = Int(min(UInt64(effectiveChunk), totalSize - offset))
                         let chunk = try readLocalFD(fd, count: readCount, offset: offset)
+                        guard !chunk.isEmpty else {
+                            throw SFTPError.localIO("本地文件在上传期间发生截断或大小变化（偏移 \(offset) 处提前结束）")
+                        }
                         nextOffset += UInt64(chunk.count)
                         inFlight += 1
 
@@ -748,13 +1008,70 @@ public final class SFTPClient: @unchecked Sendable {
                 }
             }
 
+            try? await fsetstatHandle(
+                openedHandle,
+                attributes: SFTPFileAttributes(permissions: effectivePermissions, accessTime: atime, modificationTime: mtime)
+            )
             try await closeHandle(openedHandle)
+            handle = nil
+            if effectiveUsePartFile {
+                try await finalizeRemotePartFile(partPath: writePath, targetPath: normalizedRemote)
+            }
         } catch {
             if let openedHandle = handle {
                 try? await closeHandle(openedHandle)
             }
+            if effectiveUsePartFile && isExplicitCancellation(error) {
+                try? await removeFile(writePath)
+            }
             throw error
         }
+    }
+
+    private func finalizeRemotePartFile(partPath: String, targetPath: String) async throws {
+        do {
+            try await rename(from: partPath, to: targetPath)
+        } catch let sftpErr as SFTPError {
+            if case .status(let code, _, _) = sftpErr,
+               code == .failure,
+               extensions["posix-rename@openssh.com"] == nil,
+               let existing = try? await lstat(targetPath),
+               !existing.isDirectory {
+                // 不支持 posix-rename 时采用 3 步安全替换（旧目标先改名备份，新文件改名失败则回滚旧目标），避免先删后改导致数据丢失。
+                let parent = SFTPPath.parent(of: targetPath)
+                let name = SFTPPath.lastComponent(of: targetPath)
+                let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+                let oldBackupPath = SFTPPath.joining(parent, name: ".\(name).ht-old-\(suffix)")
+                try await rename(from: targetPath, to: oldBackupPath, usePOSIXExtension: false)
+                do {
+                    try await rename(from: partPath, to: targetPath, usePOSIXExtension: false)
+                } catch {
+                    try? await rename(from: oldBackupPath, to: targetPath, usePOSIXExtension: false)
+                    throw error
+                }
+                try? await removeFile(oldBackupPath)
+                return
+            }
+            throw sftpErr
+        }
+    }
+
+    private func isExplicitCancellation(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let sftpErr = error as? SFTPError, case .cancelled = sftpErr {
+            return true
+        }
+        return false
+    }
+
+    private func finalizeLocalPartFile(partURL: URL, targetURL: URL) throws {
+        if Darwin.rename(partURL.path, targetURL.path) == 0 {
+            return
+        }
+        let errText = String(cString: strerror(errno))
+        throw SFTPError.localIO("完成下载重命名临时文件失败：\(errText)")
     }
 
     // MARK: - Low-Level Handle & Request Helpers
@@ -775,6 +1092,16 @@ public final class SFTPClient: @unchecked Sendable {
         writer.writeData(handle)
         let packet = try await sendRequest(id: reqID, type: .fstat, payload: writer.data)
         return try parseAttrsPacket(packet)
+    }
+
+    private func fsetstatHandle(_ handle: Data, attributes: SFTPFileAttributes) async throws {
+        var writer = SFTPBufferWriter()
+        let reqID = allocateRequestID()
+        writer.writeUInt32(reqID)
+        writer.writeData(handle)
+        attributes.encode(to: &writer)
+        let packet = try await sendRequest(id: reqID, type: .fsetstat, payload: writer.data)
+        try expectOKStatus(packet)
     }
 
     private func openDirectory(_ path: String) async throws -> Data {
@@ -843,7 +1170,7 @@ public final class SFTPClient: @unchecked Sendable {
             try Task.checkCancellation()
             guard let chunk = try await readChunk(handle: handle, offset: currentOffset, length: remaining),
                   !chunk.isEmpty else {
-                break
+                throw SFTPError.localIO("远端文件在下载期间提前结束（偏移 \(currentOffset) 处预期剩余 \(remaining) 字节）")
             }
             try writeLocalFD(localFD, data: chunk, offset: currentOffset)
             tracker.advance(by: UInt64(chunk.count))
@@ -937,8 +1264,18 @@ public final class SFTPClient: @unchecked Sendable {
     }
 
     private func writeFrame(_ frame: Data, via handle: FileHandle, onFailure: @escaping @Sendable (Error) -> Void) {
-        writeQueue.async {
+        writeQueue.async { [weak self] in
+            guard let self else { return }
+            let stillActive = self.stateLock.withLock { !self.closed && self.stdinWriteHandle === handle }
+            guard stillActive else {
+                onFailure(SFTPError.connectionClosed(""))
+                return
+            }
             let fd = handle.fileDescriptor
+            guard fd >= 0 else {
+                onFailure(SFTPError.connectionClosed("Invalid stdin descriptor"))
+                return
+            }
             let writeError = frame.withUnsafeBytes { rawBuffer -> Error? in
                 guard let base = rawBuffer.baseAddress else { return nil }
                 var sent = 0
@@ -1091,15 +1428,29 @@ public final class SFTPClient: @unchecked Sendable {
             stderrReadHandle = nil
             initContinuation = nil
             pendingRequests.removeAll()
+            connecting = false
             connected = false
             closed = true
             return (proc, inH, outH, errH, ic, pending)
         }
 
         resources.3?.readabilityHandler = nil
-        try? resources.1?.close()
+        // 将 stdinWriteHandle 关闭串行派发到 writeQueue，彻底消除与 writeFrame 并发 close/write 的 FD 复用竞态（D7）。
+        if let inH = resources.1 {
+            writeQueue.async {
+                try? inH.close()
+            }
+        }
         if let proc = resources.0, proc.isRunning {
             proc.terminate()
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                    if proc.isRunning {
+                        _ = Darwin.kill(pid, SIGKILL)
+                    }
+                }
+            }
         }
         // stdoutRead (resources.2) is owned and closed by startReadLoop's defer once EOF/exit occurs.
         try? resources.3?.close()
@@ -1184,6 +1535,7 @@ public final class SFTPClient: @unchecked Sendable {
 private final class TransferProgressTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var completed: UInt64
+    private var deltaWritten: UInt64 = 0
     private let total: UInt64
     private let callback: (@Sendable (UInt64, UInt64) -> Void)?
 
@@ -1193,16 +1545,21 @@ private final class TransferProgressTracker: @unchecked Sendable {
         self.callback = callback
     }
 
+    var writtenDelta: UInt64 {
+        lock.withLock { deltaWritten }
+    }
+
     func notifyInitial() {
-        callback?(completed, total)
+        let initial = lock.withLock { completed }
+        callback?(initial, total)
     }
 
     func advance(by delta: UInt64) {
-        guard let callback else { return }
         let snapshot = lock.withLock { () -> UInt64 in
             completed += delta
+            deltaWritten += delta
             return completed
         }
-        callback(min(snapshot, total), total)
+        callback?(min(snapshot, total), total)
     }
 }

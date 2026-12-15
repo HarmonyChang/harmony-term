@@ -27,6 +27,7 @@
 | `accentFg` | 强调色上的文字 |
 | `sel` | 选中行、激活项背景 |
 | `success` / `warning` / `error` / `info` | 状态色 |
+| `warningFg` / `errorFg` | 警告色 / 错误色实心按钮上的文字 |
 | `termbg` / `termfg` | 终端与编辑器背景 / 前景 |
 
 ### 经典暗灰 One
@@ -44,14 +45,16 @@
 | glassBorder | `rgba(255,255,255,.08)` | `rgba(31,35,40,.10)` |
 | text | `#D7DAE0` | `#24292F` |
 | text2 | `#9DA5B4` | `#57606A` |
-| muted | `#636D83` | `#8B949E` |
+| muted | `#848C9D` | `#61686F` |
 | accent | `#528BFF` | `#2563EB` |
 | accent2 | `#56B6C2` | `#0891B2` |
-| accentFg | `#FFFFFF` | `#FFFFFF` |
+| accentFg | `#0A1426` | `#FFFFFF` |
 | sel | `rgba(82,139,255,.20)` | `rgba(37,99,235,.14)` |
 | success | `#98C379` | `#2E8B57` |
 | warning | `#E5C07B` | `#C18401` |
+| warningFg | `#1C1608` | `#1C1300` |
 | error | `#E06C75` | `#E45649` |
+| errorFg | `#1F0B0D` | `#1E0B0A` |
 | info | `#61AFEF` | `#4078F2` |
 | termbg | `#21252B` | `#FAFAFA` |
 | termfg | `#C8CFD8` | `#383A42` |
@@ -71,14 +74,16 @@
 | glassBorder | `rgba(236,239,244,.08)` | `rgba(94,129,172,.16)` |
 | text | `#ECEFF4` | `#2E3440` |
 | text2 | `#B7C0D1` | `#4C566A` |
-| muted | `#7B88A1` | `#7B88A1` |
-| accent | `#88C0D0` | `#5E81AC` |
+| muted | `#8B96AC` | `#5D677A` |
+| accent | `#88C0D0` | `#4B6C96` |
 | accent2 | `#81A1C1` | `#4C7A94` |
 | accentFg | `#1B222C` | `#FFFFFF` |
 | sel | `rgba(136,192,208,.18)` | `rgba(94,129,172,.15)` |
 | success | `#A3BE8C` | `#5B8A56` |
 | warning | `#EBCB8B` | `#B8862B` |
+| warningFg | `#1F180A` | `#1B1304` |
 | error | `#BF616A` | `#B54954` |
+| errorFg | `#1A0A0C` | `#FFFFFF` |
 | info | `#81A1C1` | `#5E81AC` |
 | termbg | `#2E3440` | `#F8FAFC` |
 | termfg | `#D8DEE9` | `#2E3440` |
@@ -97,15 +102,17 @@ Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
 | glass | `rgba(30,30,46,.72)` | `rgba(239,241,245,.78)` |
 | glassBorder | `rgba(205,214,244,.08)` | `rgba(30,102,245,.14)` |
 | text | `#CDD6F4` | `#4C4F69` |
-| text2 | `#A6ADC8` | `#6C6F85` |
-| muted | `#6C7086` | `#8C8FA1` |
-| accent | `#89B4FA` | `#1E66F5` |
+| text2 | `#A6ADC8` | `#56596E` |
+| muted | `#84889A` | `#646673` |
+| accent | `#89B4FA` | `#1A5CE0` |
 | accent2 | `#B4BEFE` | `#7287FD` |
 | accentFg | `#11111B` | `#FFFFFF` |
 | sel | `rgba(137,180,250,.18)` | `rgba(30,102,245,.14)` |
 | success | `#A6E3A1` | `#40A02B` |
 | warning | `#F9E2AF` | `#DF8E1D` |
+| warningFg | `#1E190B` | `#211402` |
 | error | `#F38BA8` | `#D20F39` |
+| errorFg | `#220A12` | `#FFFFFF` |
 | info | `#89DCEB` | `#04A5E5` |
 | termbg | `#1E1E2E` | `#F7F8FB` |
 | termfg | `#CDD6F4` | `#3A3D54` |
@@ -125,14 +132,16 @@ Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
 | glassBorder | `rgba(235,219,178,.08)` | `rgba(80,73,69,.14)` |
 | text | `#EBDBB2` | `#2E2A27` |
 | text2 | `#BDAE93` | `#5C544B` |
-| muted | `#83796E` | `#8A7F72` |
-| accent | `#83A598` | `#3D7A7D` |
+| muted | `#978F86` | `#6D645A` |
+| accent | `#83A598` | `#356E71` |
 | accent2 | `#B8BB26` | `#689D6A` |
 | accentFg | `#1D2021` | `#FFFFFF` |
 | sel | `rgba(131,165,152,.20)` | `rgba(61,122,125,.15)` |
 | success | `#B8BB26` | `#6C7A17` |
 | warning | `#FABD2F` | `#B57614` |
+| warningFg | `#1F1602` | `#1C1202` |
 | error | `#FB4934` | `#B8251C` |
+| errorFg | `#1F0704` | `#FFFFFF` |
 | info | `#83A598` | `#3D7A7D` |
 | termbg | `#282828` | `#F9F6EC` |
 | termfg | `#EBDBB2` | `#3C3836` |
@@ -152,14 +161,16 @@ Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
 | glassBorder | `rgba(255,255,255,.08)` | `rgba(13,148,136,.18)` |
 | text | `#E6EDF3` | `#0E1A22` |
 | text2 | `#A3B3BF` | `#3E5663` |
-| muted | `#62737F` | `#718A96` |
-| accent | `#2DD4BF` | `#0D9488` |
+| muted | `#75848E` | `#596D76` |
+| accent | `#2DD4BF` | `#0B7F75` |
 | accent2 | `#38BDF8` | `#0284C7` |
 | accentFg | `#03201C` | `#FFFFFF` |
 | sel | `rgba(45,212,191,.14)` | `rgba(13,148,136,.16)` |
 | success | `#34D399` | `#059669` |
 | warning | `#FBBF24` | `#D97706` |
+| warningFg | `#211602` | `#1F1000` |
 | error | `#F87171` | `#DC2626` |
+| errorFg | `#210909` | `#FFFFFF` |
 | info | `#60A5FA` | `#0284C7` |
 | termbg | `#0A0F13` | `#F2FAFC` |
 | termfg | `#D7E2EA` | `#0F2933` |
@@ -179,14 +190,16 @@ Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
 | glassBorder | `rgba(255,255,255,.08)` | `rgba(124,58,237,.18)` |
 | text | `#ECEAF4` | `#16131F` |
 | text2 | `#ADA8C2` | `#4C4469` |
-| muted | `#6C6784` | `#847AA8` |
+| muted | `#807C95` | `#6A6287` |
 | accent | `#A78BFA` | `#7C3AED` |
 | accent2 | `#6366F1` | `#4F46E5` |
-| accentFg | `#FFFFFF` | `#FFFFFF` |
+| accentFg | `#140E26` | `#FFFFFF` |
 | sel | `rgba(167,139,250,.16)` | `rgba(124,58,237,.16)` |
 | success | `#4ADE80` | `#16A34A` |
 | warning | `#FACC15` | `#CA8A04` |
+| warningFg | `#211A00` | `#1F1500` |
 | error | `#FB7185` | `#E11D48` |
+| errorFg | `#22080D` | `#FFFFFF` |
 | info | `#818CF8` | `#4F46E5` |
 | termbg | `#0C0B11` | `#F7F4FE` |
 | termfg | `#DEDAEC` | `#1E1638` |
@@ -206,14 +219,16 @@ Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
 | glassBorder | `rgba(255,255,255,.08)` | `rgba(217,119,6,.18)` |
 | text | `#F2EEE8` | `#1F1A15` |
 | text2 | `#B8AFA4` | `#5C4E3C` |
-| muted | `#7A7068` | `#94816C` |
-| accent | `#F59E0B` | `#D97706` |
+| muted | `#887F78` | `#756655` |
+| accent | `#F59E0B` | `#B45309` |
 | accent2 | `#F97316` | `#EA580C` |
 | accentFg | `#261400` | `#FFFFFF` |
 | sel | `rgba(245,158,11,.14)` | `rgba(217,119,6,.16)` |
 | success | `#A3C76D` | `#4D7C0F` |
 | warning | `#F5B841` | `#B45309` |
+| warningFg | `#211602` | `#FFFFFF` |
 | error | `#EF6B5B` | `#C2410C` |
+| errorFg | `#210B08` | `#FFFFFF` |
 | info | `#7FA7D9` | `#1D4ED8` |
 | termbg | `#0F0E0D` | `#FFF9F0` |
 | termfg | `#E8E1D7` | `#2D1F12` |
@@ -233,14 +248,16 @@ Mocha / Latte 柔和粉彩搭配低对比舒适灰底，层次温润耐看。
 | glassBorder | `rgba(255,255,255,.08)` | `rgba(17,24,39,.14)` |
 | text | `#EDEDED` | `#0A0A0A` |
 | text2 | `#A1A1A1` | `#4B5563` |
-| muted | `#6B6B6B` | `#7B8491` |
+| muted | `#7D7D7D` | `#5F6670` |
 | accent | `#FAFAFA` | `#18181B` |
 | accent2 | `#A1A1AA` | `#4B5563` |
 | accentFg | `#0A0A0A` | `#FFFFFF` |
-| sel | `rgba(255,255,255,.08)` | `rgba(24,24,27,.12)` |
+| sel | `rgba(255,255,255,.16)` | `rgba(24,24,27,.12)` |
 | success | `#A3E635` | `#4D7C0F` |
 | warning | `#FBBF24` | `#B45309` |
+| warningFg | `#211602` | `#FFFFFF` |
 | error | `#F87171` | `#DC2626` |
+| errorFg | `#210909` | `#FFFFFF` |
 | info | `#60A5FA` | `#2563EB` |
 | termbg | `#080808` | `#F9FAFB` |
 | termfg | `#E5E5E5` | `#111827` |

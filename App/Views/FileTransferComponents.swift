@@ -98,7 +98,6 @@ struct TransferQueueDrawerView: View {
                 .labelsHidden()
                 .controlSize(.mini)
                 .frame(width: 90)
-                .pointingHandCursor()
 
                 if model.transferItems.contains(where: { $0.status.isTerminal }) {
                     Button("清空已完成") {
@@ -167,7 +166,6 @@ struct TransferQueueDrawerView: View {
                 .toggleStyle(.checkbox)
                 .font(themeManager.uiFont(sizeOffset: -2))
                 .foregroundStyle(p.text2.swiftUIColor)
-                .pointingHandCursor()
 
             HStack(spacing: 6) {
                 ForEach([TransferConflictAction.overwrite, .resume, .keepBoth, .skip], id: \.self) { action in
@@ -266,6 +264,7 @@ struct TransferQueueDrawerView: View {
         }
         .buttonStyle(.plain)
         .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 999)
+        .accessibilityLabel("重试传输")
         .help("重试")
     }
 
@@ -284,7 +283,7 @@ struct TransferQueueDrawerView: View {
         case .cancelled:
             return "已取消"
         case .skipped:
-            return "已跳过"
+            return item.statusNote ?? "已跳过"
         }
     }
 
@@ -371,9 +370,7 @@ struct RemoteNamePromptSheet: View {
                     .pointingHandCursor()
                     .keyboardShortcut(.cancelAction)
                 Button(confirmLabel) { submit() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent.swiftUIColor)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p))
                     .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
             }
@@ -464,9 +461,7 @@ struct RemoteChmodSheet: View {
                 Button("应用") {
                     isConfirmingApply = true
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.accent.swiftUIColor)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
                 .disabled(parsedMode == nil || (parsedMode ?? 0) > 0o7777)
                 .keyboardShortcut(.defaultAction)
             }

@@ -26,7 +26,11 @@ final class ThemeManager {
 
     var settings: AppSettings {
         didSet {
-            try? settingsStore.save(settings)
+            do {
+                try settingsStore.save(settings)
+            } catch {
+                onSettingsSaveError?("保存偏好设置失败：\(error.localizedDescription)")
+            }
             applySystemAppearance()
             if settings.theme != oldValue.theme {
                 applyDockIcon()
@@ -36,13 +40,30 @@ final class ThemeManager {
     }
 
     private(set) var systemIsDark: Bool
+    private(set) var settingsLoadWarning: String?
     var onAppearanceOrThemeChanged: (() -> Void)?
+    var onSettingsSaveError: ((String) -> Void)?
     private var hasAttachedToApp = false
+
+    var isSettingsWriteLocked: Bool {
+        settingsStore.isWriteLocked
+    }
+
+    func resetCorruptedSettingsAndUnlock() {
+        settingsStore.resetCorruptedAndUnlock()
+        settingsLoadWarning = nil
+        do {
+            try settingsStore.save(settings)
+        } catch {
+            onSettingsSaveError?("重置并保存偏好设置失败：\(error.localizedDescription)")
+        }
+    }
 
     init(settingsStore: SettingsStore = SettingsStore()) {
         self.settingsStore = settingsStore
-        let loaded = settingsStore.load()
-        self.settings = loaded
+        let loaded = settingsStore.loadSafely()
+        self.settings = loaded.settings
+        self.settingsLoadWarning = loaded.warning
         self.systemIsDark = Self.detectSystemIsDark()
         attachToApplicationIfNeeded()
     }
@@ -94,7 +115,7 @@ final class ThemeManager {
     }
 
     var terminalAppearanceSignature: String {
-        "\(settings.theme.rawValue)|\(isDark)|\(settings.fonts.terminalFontName ?? "")|\(settings.fonts.terminalFontSize)"
+        "\(settings.theme.rawValue)|\(isDark)|\(settings.fonts.terminalFontName ?? "")|\(settings.fonts.terminalFontSize)|\(settings.copyOnSelect)|\(settings.optionAsMetaKey)"
     }
 
     var swiftTermAnsiColors: [SwiftTerm.Color] {
@@ -132,6 +153,8 @@ final class ThemeManager {
         view.caretTextColor = p.termbg.nsColor
         view.selectedTextBackgroundColor = p.sel.nsColor.withAlphaComponent(0.35)
         view.selectedTextForegroundColor = p.text.nsColor
+        view.optionAsMetaKey = settings.optionAsMetaKey
+        view.copyOnSelect = settings.copyOnSelect ? .clipboard : .off
         view.installColors(swiftTermAnsiColors)
     }
 

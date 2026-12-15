@@ -1,8 +1,10 @@
+import Darwin
 import Foundation
 
 public enum ANSIEscapeStripper {
+    // 扩展 CSI 参数字节范围至 RFC/ECMA-48 完整 0x30-0x3F ([0-9:;<=>?])，正确剥离 24-bit Truecolor 分号/冒号序列（D27）。
     private static let ansiPattern = try! NSRegularExpression(
-        pattern: #"\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|P[^\x1B]*\x1B\\|[@-Z\\-_]|[@-~])"#,
+        pattern: #"\x1B(?:\[[0-9:;<=>?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|P[^\x1B]*\x1B\\|[@-Z\\-_]|[@-~])"#,
         options: []
     )
 
@@ -12,17 +14,23 @@ public enum ANSIEscapeStripper {
         let withoutEscapes = ansiPattern.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: "")
         return withoutEscapes
             .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\r", with: "\n")
     }
 }
 
 public final class SessionLogWriter: @unchecked Sendable {
     public let fileURL: URL
     public let stripANSI: Bool
+    public var onWriteError: (@Sendable (Error) -> Void)? {
+        get { lock.withLock { _onWriteError } }
+        set { lock.withLock { _onWriteError = newValue } }
+    }
 
     private let lock = NSLock()
     private var fileHandle: FileHandle?
     private var closed = false
+    private var hasReportedWriteError = false
+    private var _onWriteError: (@Sendable (Error) -> Void)?
 
     public static func defaultLogsDirectory() -> URL {
         let appSupport = FileManager.default.urls(
@@ -46,6 +54,8 @@ public final class SessionLogWriter: @unchecked Sendable {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logsDir.path)
+        SafeJSONBackup.excludeFromBackup(logsDir)
 
         let now = Date()
         let timestamp = Self.formatFilenameTimestamp(now)
@@ -53,13 +63,14 @@ public final class SessionLogWriter: @unchecked Sendable {
         let safeName = Self.sanitizeFilename(sessionName.isEmpty ? "session" : sessionName)
         let targetURL = logsDir.appendingPathComponent("\(safeName)_\(timestamp)-\(suffix).log", isDirectory: false)
 
-        FileManager.default.createFile(
-            atPath: targetURL.path,
-            contents: nil,
-            attributes: [.posixPermissions: 0o600]
-        )
-        let handle = try FileHandle(forWritingTo: targetURL)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+        // D27: 使用 O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW 与 0o600 原子建文件，消除 0644 权限窗口与符号链接风险。
+        let fd = Darwin.open(targetURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        _ = Darwin.fchmod(fd, 0o600)
+        SafeJSONBackup.excludeFromBackup(targetURL)
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 
         self.fileURL = targetURL
         self.stripANSI = stripANSI
@@ -75,7 +86,7 @@ public final class SessionLogWriter: @unchecked Sendable {
 
         """
         if let headerData = header.data(using: .utf8) {
-            try? handle.write(contentsOf: headerData)
+            try handle.write(contentsOf: headerData)
         }
     }
 
@@ -96,9 +107,21 @@ public final class SessionLogWriter: @unchecked Sendable {
     public func append(text: String) {
         let processed = stripANSI ? ANSIEscapeStripper.strip(text) : text
         guard !processed.isEmpty, let data = processed.data(using: .utf8) else { return }
-        lock.withLock {
-            guard !closed, let handle = fileHandle else { return }
-            try? handle.write(contentsOf: data)
+        let writeFailure: (Error, (@Sendable (Error) -> Void)?)? = lock.withLock {
+            guard !closed, let handle = fileHandle else { return nil }
+            do {
+                try handle.write(contentsOf: data)
+                return nil
+            } catch {
+                if !hasReportedWriteError {
+                    hasReportedWriteError = true
+                    return (error, _onWriteError)
+                }
+                return nil
+            }
+        }
+        if let (error, callback) = writeFailure {
+            callback?(error)
         }
     }
 

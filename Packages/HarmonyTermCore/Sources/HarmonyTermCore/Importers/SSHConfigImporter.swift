@@ -39,16 +39,8 @@ public enum SSHConfigImporter {
             visitedCanonicalPaths: &visited
         )
 
-        // 第一遍收集全局默认项（包括写在文件末尾的 Host *，遵循 OpenSSH 首匹配优先）
-        var globalDefaults: [String: [String]] = [:]
-        for block in blocks where block.patterns.contains("*") {
-            for (k, v) in block.options where globalDefaults[k] == nil {
-                globalDefaults[k] = v
-            }
-        }
-
-        // 第二遍提取具体 Host 别名并将全局默认项合并进去（具体配置覆盖默认配置）
-        var concreteHosts: [(alias: String, options: [String: [String]])] = []
+        // 提取所有具体 Host 别名（保持文件中首次出现的顺序）
+        var orderedAliases: [String] = []
         var seenAliases = Set<String>()
         for block in blocks {
             for pattern in block.patterns {
@@ -56,18 +48,29 @@ public enum SSHConfigImporter {
                     continue
                 }
                 if seenAliases.insert(pattern).inserted {
-                    var merged = globalDefaults
-                    for (k, v) in block.options {
-                        merged[k] = v
-                    }
-                    concreteHosts.append((alias: pattern, options: merged))
+                    orderedAliases.append(pattern)
                 }
             }
         }
 
+        // 严格按 OpenSSH 首个匹配优先（first-match-wins）合并每个别名命中的所有 Host 块
+        let concreteHosts: [(alias: String, options: [String: [String]])] = orderedAliases.map { alias in
+            var merged: [String: [String]] = [:]
+            for block in blocks where matchesHostBlock(patterns: block.patterns, alias: alias) {
+                for (key, vals) in block.options {
+                    if key == "identityfile" {
+                        merged[key, default: []].append(contentsOf: vals)
+                    } else if merged[key] == nil {
+                        merged[key] = vals
+                    }
+                }
+            }
+            return (alias: alias, options: merged)
+        }
+
         let candidates: [ImportCandidate] = concreteHosts.map { entry in
             let opts = entry.options
-            let hostName = opts["hostname"]?.first ?? entry.alias
+            let resolvedHostName = opts["hostname"]?.first
             let user = opts["user"]?.first ?? ""
             let port = opts["port"]?.first.flatMap(Int.init).flatMap { (1 ... 65535).contains($0) ? $0 : nil } ?? 22
             let identity = opts["identityfile"]?.first
@@ -75,14 +78,26 @@ public enum SSHConfigImporter {
             let proxyJump = (rawProxyJump?.isEmpty == false && rawProxyJump?.lowercased() != "none") ? rawProxyJump : nil
             let authMethod: AuthMethod = identity != nil ? .privateKey : .agent
 
+            var warnings: [String] = []
+            if user.isEmpty {
+                warnings.append("未指定用户名")
+            }
+
             let hostKeyPolicy: HostKeyPolicy
             switch opts["stricthostkeychecking"]?.first?.lowercased() {
             case "yes":
                 hostKeyPolicy = .strict
             case "no", "off":
-                hostKeyPolicy = .ignore
+                hostKeyPolicy = .acceptNew
+                warnings.append("原配置为 StrictHostKeyChecking no，已提升为首次确认策略")
             default:
                 hostKeyPolicy = .acceptNew
+            }
+
+            let advancedKeys = ["proxycommand", "certificatefile", "remotecommand", "localforward", "remoteforward"]
+            let foundAdvanced = advancedKeys.filter { opts[$0] != nil }
+            if !foundAdvanced.isEmpty {
+                warnings.append("包含高级指令（\(foundAdvanced.joined(separator: ", "))），已保留别名交由 /usr/bin/ssh 原生解析")
             }
 
             var keepAlive: KeepAliveConfig?
@@ -95,16 +110,19 @@ public enum SSHConfigImporter {
                 )
             }
 
-            var warnings: [String] = []
-            if user.isEmpty {
-                warnings.append("未指定用户名")
+            let notesText: String
+            if let resolvedHostName, !resolvedHostName.isEmpty, resolvedHostName != entry.alias {
+                notesText = "SSH Config 别名（HostName: \(resolvedHostName)）"
+            } else {
+                notesText = ""
             }
 
             let session = Session(
                 name: entry.alias,
                 group: "SSH Config",
                 protocolType: .ssh,
-                host: hostName,
+                host: entry.alias,
+                resolvedHostName: resolvedHostName,
                 port: port,
                 username: user,
                 authMethod: authMethod,
@@ -112,6 +130,7 @@ public enum SSHConfigImporter {
                 hostKeyPolicy: hostKeyPolicy,
                 proxyJump: proxyJump,
                 keepAlive: keepAlive,
+                notes: notesText,
                 importSource: "ssh_config",
                 externalId: "ssh-config:\(entry.alias)"
             )
@@ -274,6 +293,21 @@ public enum SSHConfigImporter {
         return tokens
     }
 
+    private static func matchesHostBlock(patterns: [String], alias: String) -> Bool {
+        var matchedPositive = false
+        for rawPattern in patterns {
+            if rawPattern.hasPrefix("!") {
+                let negated = String(rawPattern.dropFirst())
+                if fnmatch(negated, alias, 0) == 0 {
+                    return false
+                }
+            } else if fnmatch(rawPattern, alias, 0) == 0 {
+                matchedPositive = true
+            }
+        }
+        return matchedPositive
+    }
+
     private static func expandIncludePattern(
         _ pattern: String,
         relativeTo sshDir: URL,
@@ -287,6 +321,9 @@ public enum SSHConfigImporter {
             fullPattern = sshDir.appendingPathComponent(expanded).path
         }
 
+        let canonicalSSHDir = sshDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let requiredPrefix = canonicalSSHDir.hasSuffix("/") ? canonicalSSHDir : canonicalSSHDir + "/"
+
         var globResult = glob_t()
         defer { globfree(&globResult) }
         let flags = GLOB_TILDE | GLOB_BRACE
@@ -296,7 +333,12 @@ public enum SSHConfigImporter {
         var urls: [URL] = []
         for i in 0 ..< Int(globResult.gl_matchc) {
             if let cStr = globResult.gl_pathv[i] {
-                urls.append(URL(fileURLWithPath: String(cString: cStr)))
+                let candidate = URL(fileURLWithPath: String(cString: cStr))
+                let canonicalPath = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+                // 项目红线：仅允许读取 ~/.ssh 下的配置文件，禁止绝对路径或符号链接越界读取其他文件。
+                if canonicalPath.hasPrefix(requiredPrefix) {
+                    urls.append(candidate)
+                }
             }
         }
         return urls.sorted { $0.path < $1.path }

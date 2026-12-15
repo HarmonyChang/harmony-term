@@ -61,7 +61,6 @@ struct SessionEditorSheet: View {
                 Toggle("收藏", isOn: $isFavorite)
                     .toggleStyle(.checkbox)
                     .foregroundStyle(p.text2.swiftUIColor)
-                    .pointingHandCursor()
             }
             .padding(18)
 
@@ -75,7 +74,6 @@ struct SessionEditorSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .pointingHandCursor()
 
                     TextField("会话名称", text: $name, prompt: Text("留空则使用主机地址"))
                     Picker("分组", selection: $selectedGroupTag) {
@@ -89,7 +87,6 @@ struct SessionEditorSheet: View {
                         Divider()
                         Text("新建分组...").tag(Self.newGroupSentinel)
                     }
-                    .pointingHandCursor()
                 }
 
                 if protocolType == .ssh {
@@ -103,7 +100,6 @@ struct SessionEditorSheet: View {
                                 Text(method.displayName).tag(method)
                             }
                         }
-                        .pointingHandCursor()
 
                         authCredentialsBlock(palette: p)
 
@@ -112,12 +108,36 @@ struct SessionEditorSheet: View {
                                 Text(policy.displayName).tag(policy)
                             }
                         }
-                        .pointingHandCursor()
 
                         LabeledContent {
-                            TextField("", text: $proxyJump, prompt: Text("可选，如 user@bastion:22"))
-                                .labelsHidden()
-                                .multilineTextAlignment(.trailing)
+                            HStack(spacing: 6) {
+                                TextField("", text: $proxyJump, prompt: Text("可选，如 user@bastion:22"))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+
+                                if !jumpHostCandidates.isEmpty {
+                                    Menu {
+                                        ForEach(jumpHostCandidates) { candidate in
+                                            Button {
+                                                proxyJump = Self.proxyJumpSpec(for: candidate)
+                                            } label: {
+                                                Text("\(candidate.name.isEmpty ? candidate.displayAddress : candidate.name) (\(Self.proxyJumpSpec(for: candidate)))")
+                                            }
+                                        }
+                                        if !proxyJump.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            Divider()
+                                            Button("清空跳板机") {
+                                                proxyJump = ""
+                                            }
+                                        }
+                                    } label: {
+                                        Text("选择会话")
+                                    }
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                    .accessibilityLabel("从已保存会话选择跳板机")
+                                }
+                            }
                         } label: {
                             HStack(spacing: 4) {
                                 Text("跳板机")
@@ -131,6 +151,7 @@ struct SessionEditorSheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 .interactiveHover(fill: p.field.swiftUIColor, cornerRadius: 999)
+                                .accessibilityLabel("跳板机配置说明")
                                 .help("对应 OpenSSH ProxyJump (-J)，可选，如 user@bastion:22")
                                 .popover(isPresented: $isShowingProxyJumpHelp, arrowEdge: .trailing) {
                                     Text("对应 OpenSSH ProxyJump (-J)，用于通过中转主机连接目标服务器。\n示例：user@bastion:22 或 host1,host2")
@@ -164,19 +185,13 @@ struct SessionEditorSheet: View {
                 if protocolType == .ssh {
                     Section("保活配置") {
                         Toggle("覆盖全局保活配置", isOn: $overrideKeepAlive)
-                            .pointingHandCursor()
                         if overrideKeepAlive {
                             Stepper("心跳间隔：\(serverAliveInterval) 秒", value: $serverAliveInterval, in: 0 ... 600, step: 10)
-                                .pointingHandCursor()
                             Stepper("最大丢失次数：\(serverAliveCountMax)", value: $serverAliveCountMax, in: 1 ... 20)
-                                .pointingHandCursor()
                             Stepper("ControlPersist：\(controlPersistSeconds) 秒", value: $controlPersistSeconds, in: 0 ... 3600, step: 60)
-                                .pointingHandCursor()
                             Toggle("防闲置主动输入（应对服务器 TMOUT）", isOn: $antiIdleEnabled)
-                                .pointingHandCursor()
                             if antiIdleEnabled {
                                 Stepper("防闲置间隔：\(antiIdleIntervalSeconds) 秒", value: $antiIdleIntervalSeconds, in: 30 ... 1800, step: 30)
-                                    .pointingHandCursor()
                             }
                         }
                     }
@@ -191,7 +206,6 @@ struct SessionEditorSheet: View {
                         Text("保留 2 级（.../上级/当前）").tag(2)
                         Text("保留 3 级（.../上上级/上级/当前）").tag(3)
                     }
-                    .pointingHandCursor()
                 }
             }
             .formStyle(.grouped)
@@ -221,8 +235,7 @@ struct SessionEditorSheet: View {
                     saveAction()
                 }
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .pointingHandCursor()
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
             }
             .padding(16)
         }
@@ -363,8 +376,7 @@ struct SessionEditorSheet: View {
                         Button("解锁软件...") {
                             localUnlockMode = .unlock
                         }
-                        .buttonStyle(.borderedProminent)
-                        .pointingHandCursor()
+                        .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
                     }
                 }
             } else {
@@ -376,8 +388,7 @@ struct SessionEditorSheet: View {
                     Button("开启全局密码锁...") {
                         localUnlockMode = .setup
                     }
-                    .buttonStyle(.borderedProminent)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
                 }
             }
 
@@ -386,6 +397,22 @@ struct SessionEditorSheet: View {
                 .font(themeManager.uiFont(sizeOffset: -1))
                 .foregroundStyle(p.muted.swiftUIColor)
         }
+    }
+
+    private var jumpHostCandidates: [Session] {
+        appState.sessions.filter { candidate in
+            candidate.protocolType == .ssh
+                && candidate.id != existingSession?.id
+                && !candidate.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private static func proxyJumpSpec(for session: Session) -> String {
+        let trimmedHost = session.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formattedHost = (trimmedHost.contains(":") && !trimmedHost.hasPrefix("[")) ? "[\(trimmedHost)]" : trimmedHost
+        let trimmedUser = session.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = trimmedUser.isEmpty ? formattedHost : "\(trimmedUser)@\(formattedHost)"
+        return session.port == 22 ? prefix : "\(prefix):\(session.port)"
     }
 
     private var availableGroupNames: [String] {
@@ -541,6 +568,7 @@ struct SessionEditorSheet: View {
                 group: group.trimmingCharacters(in: .whitespacesAndNewlines),
                 protocolType: .ssh,
                 host: trimmedHost,
+                resolvedHostName: (existingSession?.host == trimmedHost) ? existingSession?.resolvedHostName : nil,
                 port: port,
                 username: trimmedUser,
                 authMethod: authMethod,

@@ -78,6 +78,7 @@ public struct TransferItem: Identifiable, Sendable, Equatable {
     public var totalBytes: UInt64
     public var transferredBytes: UInt64
     public var status: TransferStatus
+    public var statusNote: String?
     public var conflictResolvedAction: TransferConflictAction?
     public let createdAt: Date
     public var updatedAt: Date
@@ -90,6 +91,7 @@ public struct TransferItem: Identifiable, Sendable, Equatable {
         totalBytes: UInt64 = 0,
         transferredBytes: UInt64 = 0,
         status: TransferStatus = .queued,
+        statusNote: String? = nil,
         conflictResolvedAction: TransferConflictAction? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
@@ -101,6 +103,7 @@ public struct TransferItem: Identifiable, Sendable, Equatable {
         self.totalBytes = totalBytes
         self.transferredBytes = transferredBytes
         self.status = status
+        self.statusNote = statusNote
         self.conflictResolvedAction = conflictResolvedAction
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -171,8 +174,16 @@ public actor TransferEngine {
         var enqueuedIDs: [UUID] = []
 
         if isSymbolicLinkLocal(localURL) {
-            // Skip root symlink traversal loops.
-            return []
+            let skippedItem = TransferItem(
+                direction: .upload,
+                localURL: localURL,
+                remotePath: targetRoot,
+                status: .skipped,
+                statusNote: "已跳过符号链接（防目录循环）"
+            )
+            items.append(skippedItem)
+            notifyChange()
+            return [skippedItem.id]
         }
 
         if !isDirObj.boolValue {
@@ -203,8 +214,18 @@ public actor TransferEngine {
     @discardableResult
     public func enqueueDownload(remoteEntry: SFTPDirectoryEntry, toLocalDirectory localDirectory: URL) async throws -> [UUID] {
         if remoteEntry.attributes.isSymlink {
-            // Symlink loop prevention: skip symlinks during queue expansion.
-            return []
+            let targetLocal = (try? safeLocalTargetURL(name: remoteEntry.name, under: localDirectory))
+                ?? localDirectory.appendingPathComponent(remoteEntry.name, isDirectory: false)
+            let skippedItem = TransferItem(
+                direction: .download,
+                localURL: targetLocal,
+                remotePath: remoteEntry.path,
+                status: .skipped,
+                statusNote: "已跳过符号链接（防目录循环）"
+            )
+            items.append(skippedItem)
+            notifyChange()
+            return [skippedItem.id]
         }
 
         let targetLocal = try safeLocalTargetURL(name: remoteEntry.name, under: localDirectory)
@@ -277,6 +298,31 @@ public actor TransferEngine {
             notifyChange()
         }
         scheduleNextTransfers()
+    }
+
+    /// 取消全部排队中、传输中与冲突等待中的任务并释放所有 continuation（D6）。
+    public func cancelAll(clearHandler: Bool = false) {
+        let waiters = Array(conflictWaiters.values)
+        conflictWaiters.removeAll()
+        for cont in waiters {
+            cont.resume(returning: nil)
+        }
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
+        let now = Date()
+        for idx in items.indices where items[idx].status.isActive {
+            items[idx].status = .cancelled
+            items[idx].updatedAt = now
+        }
+        lastProgressNotifyAt.removeAll()
+        if clearHandler {
+            onChangeHandler = nil
+        } else {
+            notifyChange()
+        }
     }
 
     public func retry(id: UUID) {
@@ -352,13 +398,18 @@ public actor TransferEngine {
     private func performUpload(item: TransferItem) async throws {
         var targetRemotePath = item.remotePath
         var resumeOffset: UInt64 = 0
+        var usePartFile = true
         let localSize = localFileSize(item.localURL) ?? item.totalBytes
 
-        if let remoteAttrs = try? await client.stat(targetRemotePath) {
+        let partRemotePath = SFTPClient.partPath(for: targetRemotePath)
+        let existingPartAttrs = try? await client.stat(partRemotePath)
+        let existingTargetAttrs = try? await client.stat(targetRemotePath)
+
+        if let remoteAttrs = existingTargetAttrs {
             let action = try await resolveConflictAction(
                 itemID: item.id,
                 localSize: localSize,
-                remoteSize: remoteAttrs.size
+                remoteSize: existingPartAttrs?.size ?? remoteAttrs.size
             )
             switch action {
             case .skip:
@@ -366,25 +417,36 @@ public actor TransferEngine {
                 return
             case .overwrite:
                 resumeOffset = 0
+                usePartFile = true
             case .resume:
-                if let rSize = remoteAttrs.size, rSize > 0, rSize < localSize {
+                if let pSize = existingPartAttrs?.size, pSize > 0, pSize < localSize {
+                    resumeOffset = pSize
+                    usePartFile = true
+                } else if let rSize = remoteAttrs.size, rSize > 0, rSize < localSize {
                     resumeOffset = rSize
+                    usePartFile = false
                 } else if let rSize = remoteAttrs.size, rSize == localSize {
                     updateCompleted(id: item.id, totalBytes: localSize)
                     return
                 } else {
                     resumeOffset = 0
+                    usePartFile = true
                 }
             case .keepBoth:
                 targetRemotePath = try await uniqueRemotePath(for: targetRemotePath)
                 updateRemotePath(id: item.id, remotePath: targetRemotePath)
+                usePartFile = true
             }
+        } else if let pSize = existingPartAttrs?.size, pSize > 0, pSize < localSize {
+            resumeOffset = pSize
+            usePartFile = true
         }
 
         try await client.uploadFile(
             localURL: item.localURL,
             to: targetRemotePath,
-            resumeOffset: resumeOffset
+            resumeOffset: resumeOffset,
+            usePartFile: usePartFile
         ) { [weak self] transferred, total in
             guard let self else { return }
             Task {
@@ -398,14 +460,18 @@ public actor TransferEngine {
     private func performDownload(item: TransferItem) async throws {
         var targetLocalURL = item.localURL
         var resumeOffset: UInt64 = 0
+        var usePartFile = true
         let remoteAttrs = try await client.stat(item.remotePath)
         let remoteSize = remoteAttrs.size ?? item.totalBytes
+
+        let partLocalURL = SFTPClient.localPartURL(for: targetLocalURL)
+        let existingPartSize = FileManager.default.fileExists(atPath: partLocalURL.path) ? localFileSize(partLocalURL) : nil
 
         if FileManager.default.fileExists(atPath: targetLocalURL.path) {
             let existingLocalSize = localFileSize(targetLocalURL)
             let action = try await resolveConflictAction(
                 itemID: item.id,
-                localSize: existingLocalSize,
+                localSize: existingPartSize ?? existingLocalSize,
                 remoteSize: remoteSize
             )
             switch action {
@@ -414,25 +480,36 @@ public actor TransferEngine {
                 return
             case .overwrite:
                 resumeOffset = 0
+                usePartFile = true
             case .resume:
-                if let lSize = existingLocalSize, lSize > 0, lSize < remoteSize {
+                if let pSize = existingPartSize, pSize > 0, pSize < remoteSize {
+                    resumeOffset = pSize
+                    usePartFile = true
+                } else if let lSize = existingLocalSize, lSize > 0, lSize < remoteSize {
                     resumeOffset = lSize
+                    usePartFile = false
                 } else if let lSize = existingLocalSize, lSize == remoteSize {
                     updateCompleted(id: item.id, totalBytes: remoteSize)
                     return
                 } else {
                     resumeOffset = 0
+                    usePartFile = true
                 }
             case .keepBoth:
                 targetLocalURL = uniqueLocalURL(for: targetLocalURL)
                 updateLocalURL(id: item.id, localURL: targetLocalURL)
+                usePartFile = true
             }
+        } else if let pSize = existingPartSize, pSize > 0, pSize < remoteSize {
+            resumeOffset = pSize
+            usePartFile = true
         }
 
         try await client.downloadFile(
             remotePath: item.remotePath,
             to: targetLocalURL,
-            resumeOffset: resumeOffset
+            resumeOffset: resumeOffset,
+            usePartFile: usePartFile
         ) { [weak self] transferred, total in
             guard let self else { return }
             Task {
@@ -515,6 +592,15 @@ public actor TransferEngine {
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let values = try? child.resourceValues(forKeys: Set(keys))
             if values?.isSymbolicLink == true {
+                let skipped = TransferItem(
+                    direction: .upload,
+                    localURL: child,
+                    remotePath: SFTPPath.joining(remoteDir, name: child.lastPathComponent),
+                    status: .skipped,
+                    statusNote: "已跳过符号链接（防目录循环）"
+                )
+                items.append(skipped)
+                enqueuedIDs.append(skipped.id)
                 continue
             }
             let targetRemote = SFTPPath.joining(remoteDir, name: child.lastPathComponent)
@@ -556,7 +642,17 @@ public actor TransferEngine {
         let entries = try await client.listDirectory(remoteDir, resolveSymlinkTargets: false)
         for entry in entries.sorted(by: { $0.name < $1.name }) {
             if entry.attributes.isSymlink {
-                // Skip symlinks to prevent directory symlink loops.
+                let targetLocal = (try? safeLocalTargetURL(name: entry.name, under: localDir))
+                    ?? localDir.appendingPathComponent(entry.name, isDirectory: false)
+                let skipped = TransferItem(
+                    direction: .download,
+                    localURL: targetLocal,
+                    remotePath: entry.path,
+                    status: .skipped,
+                    statusNote: "已跳过符号链接（防目录循环）"
+                )
+                items.append(skipped)
+                enqueuedIDs.append(skipped.id)
                 continue
             }
             let targetLocal = try safeLocalTargetURL(name: entry.name, under: localDir)

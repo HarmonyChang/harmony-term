@@ -24,7 +24,7 @@ struct DualPaneFileWindowView: View {
 
         ZStack {
             Group {
-                if let model = appState.fileManager(for: sessionID) {
+                if let model = appState.existingFileManager(for: sessionID) {
                     contentView(model: model, palette: p)
                         .task(id: "\(model.sessionID.uuidString)-\(appState.isVaultUnlocked)-\(appState.isScreenLocked)") {
                             if !appState.isScreenLocked,
@@ -74,7 +74,7 @@ struct DualPaneFileWindowView: View {
             topToolbar(model: model, palette: p)
 
             GeometryReader { panesGeo in
-                let fixedCenter: CGFloat = 60 + 8 + 8
+                let fixedCenter: CGFloat = 72 + 8 + 8
                 let usableWidth = max(480, panesGeo.size.width - fixedCenter)
                 let minPane: CGFloat = 240
                 let minRatio = min(0.45, minPane / usableWidth)
@@ -261,7 +261,6 @@ struct DualPaneFileWindowView: View {
             .controlSize(.mini)
             .font(themeManager.uiFont(sizeOffset: -1))
             .foregroundStyle(p.text2.swiftUIColor)
-            .pointingHandCursor()
 
             Button {
                 model.refreshLocal()
@@ -554,12 +553,11 @@ struct DualPaneFileWindowView: View {
                     Text("上传")
                         .font(themeManager.uiFont(sizeOffset: -2))
                 }
-                .frame(width: 52, height: 48)
+                .frame(width: 44, height: 42)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.accent.swiftUIColor)
-            .pointingHandCursor()
+            .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
             .disabled(model.selectedLocalURLs.isEmpty || !model.isConnected)
+            .accessibilityLabel("上传左侧选中项目到当前远端目录")
             .quickTooltip("上传左侧选中项目到当前远端目录")
 
             Button {
@@ -573,17 +571,16 @@ struct DualPaneFileWindowView: View {
                     Text("下载")
                         .font(themeManager.uiFont(sizeOffset: -2))
                 }
-                .frame(width: 52, height: 48)
+                .frame(width: 44, height: 42)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.accent2.swiftUIColor)
-            .pointingHandCursor()
+            .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
             .disabled(model.selectedRemotePaths.isEmpty || !model.isConnected)
+            .accessibilityLabel("下载右侧选中项目到当前本地目录")
             .quickTooltip("下载右侧选中项目到当前本地目录")
 
             Spacer()
         }
-        .frame(width: 60)
+        .frame(width: 72)
     }
 
     @ViewBuilder
@@ -654,9 +651,7 @@ struct DualPaneFileWindowView: View {
                     Button("解锁软件...") {
                         localUnlockMode = .unlock
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .pointingHandCursor()
+                    .buttonStyle(HTPrimaryButtonStyle(palette: p, compact: true))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -935,6 +930,7 @@ struct DualPaneFileWindowView: View {
                     }
                     .buttonStyle(.plain)
                     .interactiveHover(fill: p.elev.swiftUIColor, cornerRadius: 999)
+                    .accessibilityLabel("清除过滤")
                 }
             }
             .padding(.horizontal, 8)
@@ -968,6 +964,7 @@ struct DualPaneFileWindowView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .pointingHandCursor()
+            .accessibilityLabel("排序方式")
             .help("排序方式")
         }
     }

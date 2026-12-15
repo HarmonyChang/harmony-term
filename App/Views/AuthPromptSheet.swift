@@ -56,9 +56,11 @@ struct AuthPromptSheet: View {
                         .stroke(p.border.swiftUIColor, lineWidth: 1)
                 )
 
-            if prompt.kind == .password || prompt.kind == .keyPassphrase {
+            if prompt.kind == .password || prompt.kind == .keyPassphrase || prompt.kind == .interactive {
                 NoAutoFillSecureField(
-                    placeholder: prompt.kind == .keyPassphrase ? "输入私钥口令" : "输入登录密码",
+                    placeholder: prompt.kind == .keyPassphrase
+                        ? "输入私钥口令"
+                        : (prompt.kind == .interactive ? "输入验证信息（不保存）" : "输入登录密码"),
                     text: $secretInput,
                     style: .roundedBorder,
                     autoFocus: true,
@@ -70,7 +72,6 @@ struct AuthPromptSheet: View {
                         .toggleStyle(.checkbox)
                         .font(themeManager.uiFont(sizeOffset: -1))
                         .foregroundStyle(p.text2.swiftUIColor)
-                        .pointingHandCursor()
                 }
             } else if prompt.kind == .twoFactor {
                 TextField("输入动态验证码（不保存）", text: $secretInput)
@@ -96,9 +97,8 @@ struct AuthPromptSheet: View {
                     confirmInput()
                 }
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .pointingHandCursor()
-                .disabled((prompt.kind == .password || prompt.kind == .keyPassphrase || prompt.kind == .twoFactor) && secretInput.isEmpty)
+                .buttonStyle(HTPrimaryButtonStyle(palette: p))
+                .disabled((prompt.kind == .password || prompt.kind == .keyPassphrase || prompt.kind == .twoFactor || prompt.kind == .interactive) && secretInput.isEmpty)
             }
         }
         .padding(20)
@@ -120,6 +120,7 @@ struct AuthPromptSheet: View {
         case .keyPassphrase: return "key.fill"
         case .password: return "lock.fill"
         case .twoFactor: return "number.square"
+        case .interactive: return "person.badge.key.fill"
         }
     }
 
@@ -138,6 +139,7 @@ struct AuthPromptSheet: View {
         case .keyPassphrase: return "输入私钥口令"
         case .password: return "SSH 密码验证"
         case .twoFactor: return "双重认证"
+        case .interactive: return "SSH 交互验证"
         }
     }
 
@@ -153,7 +155,7 @@ struct AuthPromptSheet: View {
         switch prompt.kind {
         case .confirm, .notice:
             onSubmit(AskpassInteractiveAnswer(approved: true, secret: nil, shouldSave: false))
-        case .password, .keyPassphrase, .twoFactor:
+        case .password, .keyPassphrase, .twoFactor, .interactive:
             guard !secretInput.isEmpty else { return }
             onSubmit(
                 AskpassInteractiveAnswer(

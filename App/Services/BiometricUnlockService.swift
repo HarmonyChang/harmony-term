@@ -3,12 +3,20 @@ import LocalAuthentication
 
 enum BiometricUnlockError: Error, LocalizedError {
     case unavailable(String)
+    case cancelled
     case failed(String)
+
+    var isUserCancelled: Bool {
+        if case .cancelled = self { return true }
+        return false
+    }
 
     var errorDescription: String? {
         switch self {
         case .unavailable(let detail):
             return detail
+        case .cancelled:
+            return "已取消系统身份验证"
         case .failed(let detail):
             return detail
         }
@@ -17,16 +25,37 @@ enum BiometricUnlockError: Error, LocalizedError {
 
 @MainActor
 enum BiometricUnlockService {
+    private static let cacheTTL: TimeInterval = 5.0
+    private static var cachedBiometrics: (value: Bool, checkedAt: Date)?
+    private static var cachedDeviceOwner: (value: Bool, checkedAt: Date)?
+
+    static func invalidateAvailabilityCache() {
+        cachedBiometrics = nil
+        cachedDeviceOwner = nil
+    }
+
     static func isAvailable() -> Bool {
+        let now = Date()
+        if let cached = cachedBiometrics, now.timeIntervalSince(cached.checkedAt) < cacheTTL {
+            return cached.value
+        }
         let context = LAContext()
         var error: NSError?
-        return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        cachedBiometrics = (available, now)
+        return available
     }
 
     static func canAuthenticateDeviceOwner() -> Bool {
+        let now = Date()
+        if let cached = cachedDeviceOwner, now.timeIntervalSince(cached.checkedAt) < cacheTTL {
+            return cached.value
+        }
         let context = LAContext()
         var error: NSError?
-        return context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        cachedDeviceOwner = (available, now)
+        return available
     }
 
     static func authenticate(reason: String) async throws -> Bool {
@@ -59,12 +88,24 @@ enum BiometricUnlockService {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(policy, error: &error) else {
+            invalidateAvailabilityCache()
             throw BiometricUnlockError.unavailable(unavailablePrefix + (error?.localizedDescription ?? unavailableFallback))
         }
-        do {
-            return try await context.evaluatePolicy(policy, localizedReason: reason)
-        } catch {
-            throw BiometricUnlockError.failed(failedPrefix + error.localizedDescription)
+        return try await withTaskCancellationHandler {
+            do {
+                return try await context.evaluatePolicy(policy, localizedReason: reason)
+            } catch let laError as LAError {
+                switch laError.code {
+                case .userCancel, .appCancel, .systemCancel:
+                    throw BiometricUnlockError.cancelled
+                default:
+                    throw BiometricUnlockError.failed(failedPrefix + laError.localizedDescription)
+                }
+            } catch {
+                throw BiometricUnlockError.failed(failedPrefix + error.localizedDescription)
+            }
+        } onCancel: {
+            context.invalidate()
         }
     }
 }

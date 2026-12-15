@@ -11,6 +11,20 @@ final class AppState {
         let completion: @Sendable (AskpassInteractiveAnswer) -> Void
     }
 
+    struct PendingMultilinePaste: Identifiable {
+        let id = UUID()
+        let pane: TerminalTabModel
+        let text: String
+
+        var lineCount: Int {
+            text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .components(separatedBy: "\n")
+                .count
+        }
+    }
+
     struct QuitCheckSummary {
         let liveControlSocketCount: Int
         let dirtyEditorCount: Int
@@ -30,6 +44,8 @@ final class AppState {
     }
 
     private static let collapsedGroupsDefaultsKey = "harmonyterm.sidebar.collapsedGroups.v1"
+    private static let sidebarVisibleDefaultsKey = "harmonyterm.layout.sidebarVisible.v1"
+    private static let recentSessionIDsDefaultsKey = "harmonyterm.sessions.recentIDs.v1"
     private static let sidebarWidthDefaultsKey = "harmonyterm.layout.sidebarWidth.v1"
     private static let filePanelTrailingWidthDefaultsKey = "harmonyterm.layout.filePanelTrailingWidth.v1"
     private static let filePanelBottomHeightDefaultsKey = "harmonyterm.layout.filePanelBottomHeight.v1"
@@ -60,8 +76,12 @@ final class AppState {
     var editorTabPendingClose: EditorTabModel?
     var terminalTabPendingClose: TerminalTabModel?
     var terminalTabPendingRename: TerminalTabModel?
+    var pendingCloseOtherTabsKeepingID: UUID?
+    var pendingMultilinePaste: PendingMultilinePaste?
     var searchText: String = ""
     var collapsedGroupNames: Set<String> = []
+    var isSidebarVisible: Bool = true
+    private(set) var recentSessionIDs: [UUID] = []
 
     var editingSession: Session?
     var pendingSessionReconnectPrompt: Session?
@@ -126,7 +146,9 @@ final class AppState {
     private var antiIdleTimer: Timer?
     private var idleLockTimer: Timer?
     private var activityMonitor: Any?
+    private(set) var isShuttingDown = false
     private var hasCompletedShutdown = false
+    private var hasClosedControlMasters = false
 
     init(
         sessionStore: SessionStore = SessionStore(),
@@ -151,6 +173,12 @@ final class AppState {
             self.collapsedGroupNames = Set(savedCollapsed)
         }
         let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.sidebarVisibleDefaultsKey) != nil {
+            self.isSidebarVisible = defaults.bool(forKey: Self.sidebarVisibleDefaultsKey)
+        }
+        if let savedRecent = defaults.stringArray(forKey: Self.recentSessionIDsDefaultsKey) {
+            self.recentSessionIDs = savedRecent.compactMap { UUID(uuidString: $0) }
+        }
         if defaults.object(forKey: Self.sidebarWidthDefaultsKey) != nil {
             self.sidebarWidth = min(max(200, CGFloat(defaults.double(forKey: Self.sidebarWidthDefaultsKey))), 440)
         }
@@ -164,10 +192,33 @@ final class AppState {
             self.dualPaneSplitRatio = min(max(0.25, CGFloat(defaults.double(forKey: Self.dualPaneSplitRatioDefaultsKey))), 0.75)
         }
 
+        if let settingsWarning = themeManager.settingsLoadWarning {
+            lastErrorMessage = settingsWarning
+        }
         loadSessions()
         loadM5Stores()
         configureAskpassServer()
         startMonitoring()
+        cleanupStaleRuntimeArtifactsOnStartup()
+    }
+
+    /// 启动后后台清理上次异常崩溃残留的死 ControlMaster socket 与 `$TMPDIR/ht-log-*` 临时暂存目录（D23）。
+    private func cleanupStaleRuntimeArtifactsOnStartup() {
+        let reg = controlMasterRegistry
+        Task.detached(priority: .utility) {
+            _ = reg.liveSocketPaths(includeOnDiskControlDirectory: true)
+            let fm = FileManager.default
+            let tmpDir = fm.temporaryDirectory
+            if let entries = try? fm.contentsOfDirectory(
+                at: tmpDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsSubdirectoryDescendants]
+            ) {
+                for url in entries where url.lastPathComponent.hasPrefix("ht-log-") {
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }
     }
 
     var activeTab: TerminalTabModel? {
@@ -182,13 +233,19 @@ final class AppState {
 
     var activeRemoteFileManager: FileManagerModel? {
         if let editorTab = activeEditorTab {
-            return fileManager(for: editorTab.sessionID)
+            return existingFileManager(for: editorTab.sessionID)
         }
         guard let tab = activeTab, tab.session.protocolType == .ssh else { return nil }
-        return fileManager(for: tab.session.id)
+        return existingFileManager(for: tab.session.id)
     }
 
-    func fileManager(for sessionID: UUID) -> FileManagerModel? {
+    /// 纯读查询，避免在 SwiftUI body 渲染期间产生状态变更副作用。
+    func existingFileManager(for sessionID: UUID) -> FileManagerModel? {
+        fileManagersBySessionID[sessionID]
+    }
+
+    @discardableResult
+    func ensureFileManager(for sessionID: UUID) -> FileManagerModel? {
         if let existing = fileManagersBySessionID[sessionID] {
             return existing
         }
@@ -220,6 +277,9 @@ final class AppState {
             },
             onAskpassConnectionSucceeded: { [weak self] token in
                 self?.commitPendingSFTPCredentialIfNeeded(token: token)
+            },
+            onAllTransfersFinished: { [weak self] finishedSessionID in
+                self?.cleanupUnusedFileManagerIfNeeded(for: finishedSessionID)
             }
         )
         if let initialToken = initial.askpassToken {
@@ -248,6 +308,7 @@ final class AppState {
     }
 
     func requestFocusActiveTerminal() {
+        guard !isScreenLocked else { return }
         terminalFocusNonce &+= 1
     }
 
@@ -261,6 +322,7 @@ final class AppState {
 
     func registerDualPaneWindow(sessionID: UUID) {
         openDualPaneWindowCounts[sessionID, default: 0] += 1
+        _ = ensureFileManager(for: sessionID)
     }
 
     func unregisterDualPaneWindow(sessionID: UUID) {
@@ -289,9 +351,10 @@ final class AppState {
     }
 
     func toggleFilePanel() {
+        guard !isShuttingDown else { return }
         let sshSessionID: UUID? = activeEditorTab?.sessionID
             ?? (activeTab?.session.protocolType == .ssh ? activeTab?.session.id : nil)
-        guard sshSessionID != nil else {
+        guard let sshSessionID else {
             return
         }
         if isFilePanelVisible {
@@ -301,12 +364,24 @@ final class AppState {
         guard requestAccessToRemoteFileManager() else {
             return
         }
+        guard ensureFileManager(for: sshSessionID) != nil else {
+            return
+        }
         isFilePanelVisible = true
     }
 
     func hideFilePanel() {
         isFilePanelVisible = false
         requestFocusActiveTerminal()
+    }
+
+    func toggleSidebar() {
+        setSidebarVisible(!isSidebarVisible)
+    }
+
+    func setSidebarVisible(_ visible: Bool) {
+        isSidebarVisible = visible
+        UserDefaults.standard.set(visible, forKey: Self.sidebarVisibleDefaultsKey)
     }
 
     func updateSidebarWidth(_ width: CGFloat) {
@@ -362,6 +437,25 @@ final class AppState {
 
     var groupedSessions: [SessionGroup] {
         SessionStore.groupedSessions(from: sessions, query: searchText)
+    }
+
+    var recentSessions: [Session] {
+        let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return recentSessionIDs.compactMap { byID[$0] }
+    }
+
+    var favoriteSessions: [Session] {
+        sessions.filter(\.isFavorite)
+    }
+
+    private func recordRecentSession(_ session: Session) {
+        guard sessions.contains(where: { $0.id == session.id }) else { return }
+        recentSessionIDs.removeAll { $0 == session.id }
+        recentSessionIDs.insert(session.id, at: 0)
+        if recentSessionIDs.count > 6 {
+            recentSessionIDs = Array(recentSessionIDs.prefix(6))
+        }
+        UserDefaults.standard.set(recentSessionIDs.map(\.uuidString), forKey: Self.recentSessionIDsDefaultsKey)
     }
 
     var isSearchingSessions: Bool {
@@ -420,11 +514,51 @@ final class AppState {
         try? credentialVault.credentials(for: sessionID)
     }
 
+    var hasWriteLockedStore: Bool {
+        sessionStore.isWriteLocked
+            || portForwardStore.isWriteLocked
+            || quickCommandStore.isWriteLocked
+            || themeManager.isSettingsWriteLocked
+    }
+
+    /// 解除因损坏配置触发的写保护：保留已生成的 `.corrupt-*` / UserDefaults 备份，移除损坏源文件并写入当前内存配置。
+    func unlockWriteLockedStoresAndResetCorrupted() {
+        var failures: [String] = []
+        if sessionStore.isWriteLocked {
+            sessionStore.resetCorruptedAndUnlock()
+            do {
+                try sessionStore.save(sessions)
+            } catch {
+                failures.append("会话配置：\(error.localizedDescription)")
+            }
+        }
+        if portForwardStore.isWriteLocked {
+            portForwardStore.resetCorruptedAndUnlock()
+            do {
+                try portForwardStore.save(portForwardRules)
+            } catch {
+                failures.append("端口转发规则：\(error.localizedDescription)")
+            }
+        }
+        if quickCommandStore.isWriteLocked {
+            quickCommandStore.resetCorruptedAndUnlock()
+            do {
+                try quickCommandStore.save(quickCommands)
+            } catch {
+                failures.append("快捷命令：\(error.localizedDescription)")
+            }
+        }
+        if themeManager.isSettingsWriteLocked {
+            themeManager.resetCorruptedSettingsAndUnlock()
+        }
+        lastErrorMessage = failures.isEmpty ? nil : "部分配置恢复写入失败：\(failures.joined(separator: "；"))"
+    }
+
     func loadSessions() {
-        do {
-            sessions = try sessionStore.load()
-        } catch {
-            lastErrorMessage = "加载会话失败：\(error.localizedDescription)"
+        let result = sessionStore.loadSafely()
+        sessions = result.items
+        if let warning = result.warningMessage {
+            lastErrorMessage = warning
         }
     }
 
@@ -439,6 +573,7 @@ final class AppState {
     // MARK: - 会话与标签操作
 
     func openSession(_ session: Session) {
+        guard !isShuttingDown else { return }
         if session.needsCompletion {
             editingSession = session
             return
@@ -492,9 +627,20 @@ final class AppState {
             guard let self, let tab else { return }
             self.handleCleanAutoClose(tabID: tab.id)
         }
+        tab.onMultilinePasteRequested = { [weak self] pane, text in
+            guard let self else { return }
+            self.pendingMultilinePaste = PendingMultilinePaste(pane: pane, text: text)
+        }
+        tab.onDisconnectedStateChanged = { [weak self] sessionID in
+            guard let self else { return }
+            Task { @MainActor [weak self] in
+                await self?.reconcileActiveForwards(for: sessionID)
+            }
+        }
         tabs.append(tab)
         activeTabID = tab.id
         activeEditorTabID = nil
+        recordRecentSession(session)
         requestFocusActiveTerminal()
         tab.startIfNeeded(
             defaultKeepAlive: themeManager.settings.defaultKeepAlive,
@@ -515,17 +661,31 @@ final class AppState {
         openSession(local)
     }
 
+    func containsPane(_ pane: TerminalTabModel) -> Bool {
+        tabs.contains { $0 === pane || $0.splitPane === pane }
+    }
+
     func closeTab(id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         if terminalTabPendingClose?.id == id {
             terminalTabPendingClose = nil
         }
+        if pendingCloseOtherTabsKeepingID == id {
+            pendingCloseOtherTabsKeepingID = nil
+        }
         let tab = tabs.remove(at: index)
+        if let pendingPaste = pendingMultilinePaste,
+           pendingPaste.pane === tab || pendingPaste.pane === tab.splitPane {
+            pendingMultilinePaste = nil
+        }
         tab.terminateProcess()
 
         if activeTabID == id {
             if tabs.isEmpty {
                 activeTabID = nil
+                if activeEditorTabID == nil, let lastEditor = editorTabs.last {
+                    activeEditorTabID = lastEditor.id
+                }
             } else {
                 let nextIndex = min(index, tabs.count - 1)
                 activeTabID = tabs[nextIndex].id
@@ -536,9 +696,131 @@ final class AppState {
         requestFocusActiveTerminal()
     }
 
+    private func requiresCloseConfirmation(for tab: TerminalTabModel) -> Bool {
+        func paneNeedsConfirmation(_ pane: TerminalTabModel) -> Bool {
+            guard pane.session.protocolType == .ssh else { return false }
+            switch pane.connectionState {
+            case .connecting, .connected, .reconnecting:
+                return true
+            case .disconnected:
+                return false
+            }
+        }
+        if paneNeedsConfirmation(tab) {
+            return true
+        }
+        if let child = tab.splitPane, paneNeedsConfirmation(child) {
+            return true
+        }
+        return false
+    }
+
     func requestCloseTerminalTab(id: UUID) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
-        terminalTabPendingClose = tab
+        if requiresCloseConfirmation(for: tab) {
+            terminalTabPendingClose = tab
+        } else {
+            closeTab(id: id)
+        }
+    }
+
+    func duplicateTerminalTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        openSession(tab.session)
+    }
+
+    func requestCloseOtherTerminalTabs(keeping id: UUID) {
+        let others = tabs.filter { $0.id != id }
+        guard !others.isEmpty else { return }
+        if others.contains(where: { requiresCloseConfirmation(for: $0) }) {
+            pendingCloseOtherTabsKeepingID = id
+        } else {
+            closeOtherTerminalTabs(keeping: id)
+        }
+    }
+
+    func closeOtherTerminalTabs(keeping id: UUID) {
+        pendingCloseOtherTabsKeepingID = nil
+        // D17: 若保留目标在确认期间已退出或被替换，中止操作避免误清空剩余全部标签。
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        let idsToClose = tabs.filter { $0.id != id }.map(\.id)
+        for tabID in idsToClose {
+            closeTab(id: tabID)
+        }
+        if tabs.contains(where: { $0.id == id }) {
+            selectTerminalTab(id: id)
+        }
+    }
+
+    func selectTab(atOneBasedIndex index: Int) {
+        if let keyWindow = NSApp.keyWindow, keyWindow.title != HarmonyTermCore.appName {
+            return
+        }
+        guard index >= 1 else { return }
+        let totalCount = tabs.count + editorTabs.count
+        guard totalCount > 0 else { return }
+
+        let targetZeroBased: Int
+        if index == 9 && totalCount > 9 {
+            targetZeroBased = totalCount - 1
+        } else if index <= totalCount {
+            targetZeroBased = index - 1
+        } else if index == 9 {
+            targetZeroBased = totalCount - 1
+        } else {
+            return
+        }
+
+        if targetZeroBased < tabs.count {
+            selectTerminalTab(id: tabs[targetZeroBased].id)
+        } else {
+            selectEditorTab(id: editorTabs[targetZeroBased - tabs.count].id)
+        }
+    }
+
+    func selectRelativeTab(delta: Int) {
+        let totalCount = tabs.count + editorTabs.count
+        guard totalCount > 1 else { return }
+
+        let currentIndex: Int
+        if let activeEditorTabID, let idx = editorTabs.firstIndex(where: { $0.id == activeEditorTabID }) {
+            currentIndex = tabs.count + idx
+        } else if let activeTabID, let idx = tabs.firstIndex(where: { $0.id == activeTabID }) {
+            currentIndex = idx
+        } else {
+            currentIndex = 0
+        }
+
+        let nextIndex = ((currentIndex + delta) % totalCount + totalCount) % totalCount
+        if nextIndex < tabs.count {
+            selectTerminalTab(id: tabs[nextIndex].id)
+        } else {
+            selectEditorTab(id: editorTabs[nextIndex - tabs.count].id)
+        }
+    }
+
+    func confirmPendingMultilinePaste() {
+        guard let pending = pendingMultilinePaste else { return }
+        pendingMultilinePaste = nil
+        pending.pane.performConfirmedPaste(pending.text)
+        requestFocusActiveTerminal()
+    }
+
+    func cancelPendingMultilinePaste() {
+        pendingMultilinePaste = nil
+        requestFocusActiveTerminal()
+    }
+
+    func adjustTerminalFontSize(delta: Double) {
+        let next = min(max(10, themeManager.settings.fonts.terminalFontSize + delta), 28)
+        guard next != themeManager.settings.fonts.terminalFontSize else { return }
+        themeManager.settings.fonts.terminalFontSize = next
+    }
+
+    func resetTerminalFontSize() {
+        let defaultSize = FontSettings().terminalFontSize
+        guard themeManager.settings.fonts.terminalFontSize != defaultSize else { return }
+        themeManager.settings.fonts.terminalFontSize = defaultSize
     }
 
     func handleCleanAutoClose(tabID: UUID) {
@@ -555,8 +837,14 @@ final class AppState {
                 self?.requestFocusActiveTerminal()
             }
             tabs[index] = survivingChild
+            if pendingCloseOtherTabsKeepingID == tabID {
+                pendingCloseOtherTabsKeepingID = survivingChild.id
+            }
             if activeTabID == tabID {
                 activeTabID = survivingChild.id
+            }
+            if survivingChild.isFilePanelVisible {
+                _ = ensureFileManager(for: survivingChild.session.id)
             }
             updateAppNapAssertion()
             requestFocusActiveTerminal()
@@ -574,9 +862,28 @@ final class AppState {
         requestCloseTerminalTab(id: activeTabID)
     }
 
+    func closeActiveTabOrWindow() {
+        if let keyWindow = NSApp.keyWindow,
+           (keyWindow.sheetParent != nil || keyWindow.title != HarmonyTermCore.appName) {
+            keyWindow.performClose(nil)
+            return
+        }
+        guard !isScreenLocked else { return }
+        if activeEditorTabID != nil || activeTabID != nil {
+            closeActiveTab()
+            return
+        }
+        NSApp.keyWindow?.performClose(nil)
+    }
+
     func selectTerminalTab(id: UUID) {
         activeTabID = id
         activeEditorTabID = nil
+        if let tab = tabs.first(where: { $0.id == id }),
+           tab.session.protocolType == .ssh,
+           tab.isFilePanelVisible {
+            _ = ensureFileManager(for: tab.session.id)
+        }
         requestFocusActiveTerminal()
     }
 
@@ -590,7 +897,7 @@ final class AppState {
             activeEditorTabID = existing.id
             return
         }
-        guard let fm = fileManager(for: sessionID) else { return }
+        guard let fm = ensureFileManager(for: sessionID) else { return }
         let tab = EditorTabModel(
             sessionID: sessionID,
             sessionTitle: fm.sessionTitle,
@@ -647,6 +954,7 @@ final class AppState {
     }
 
     func reconnectPane(_ pane: TerminalTabModel) {
+        guard !isShuttingDown else { return }
         if pane.session.protocolType == .ssh, credentialVault.vaultExists, !credentialVault.isUnlocked {
             unlockSheetMode = .unlock
             return
@@ -767,6 +1075,8 @@ final class AppState {
     func deleteSession(id: UUID) {
         let removedSession = sessions.first(where: { $0.id == id })
         sessions.removeAll { $0.id == id }
+        recentSessionIDs.removeAll { $0 == id }
+        UserDefaults.standard.set(recentSessionIDs.map(\.uuidString), forKey: Self.recentSessionIDsDefaultsKey)
         persistSessions()
         if credentialVault.isUnlocked {
             try? credentialVault.setCredentials(nil, for: id)
@@ -872,6 +1182,9 @@ final class AppState {
     }
 
     func closeActiveSplitPane() {
+        if let child = activeTab?.splitPane, pendingMultilinePaste?.pane === child {
+            pendingMultilinePaste = nil
+        }
         activeTab?.closeSplitPane()
     }
 
@@ -925,6 +1238,42 @@ final class AppState {
         await resolveLiveControlSocketPath(for: sessionID) != nil
     }
 
+    func reconcileActiveForwards(for sessionID: UUID? = nil) async {
+        let validRuleMap = Dictionary(portForwardRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let targetIDs: [UUID] = activeForwardIDs.filter { ruleID in
+            guard let rule = validRuleMap[ruleID] else { return true }
+            if let sessionID {
+                return rule.sessionID == sessionID
+            }
+            return true
+        }
+        guard !targetIDs.isEmpty else { return }
+
+        var sessionIDsToCheck = Set<UUID>()
+        for ruleID in targetIDs {
+            if let rule = validRuleMap[ruleID] {
+                sessionIDsToCheck.insert(rule.sessionID)
+            } else {
+                activeForwardIDs.remove(ruleID)
+            }
+        }
+
+        var aliveBySession: [UUID: Bool] = [:]
+        for sid in sessionIDsToCheck {
+            aliveBySession[sid] = await checkAliveControlMaster(for: sid)
+        }
+
+        for ruleID in targetIDs {
+            guard let rule = validRuleMap[ruleID] else {
+                activeForwardIDs.remove(ruleID)
+                continue
+            }
+            if aliveBySession[rule.sessionID] != true {
+                activeForwardIDs.remove(ruleID)
+            }
+        }
+    }
+
     func addPortForwardRule(_ rule: PortForwardRule) {
         portForwardRules.append(rule)
         persistPortForwards()
@@ -976,13 +1325,34 @@ final class AppState {
     }
 
     func sendQuickCommand(_ command: QuickCommand) {
+        guard !isShuttingDown,
+              let pane = activeTab?.focusedPane,
+              case .connected = pane.connectionState else {
+            return
+        }
         activeEditorTabID = nil
-        activeTab?.focusedPane.sendText(command.payloadToSend)
+        let hasInternalNewline = command.command.contains("\n") || command.command.contains("\r")
+        if hasInternalNewline,
+           pane.session.protocolType == .ssh,
+           themeManager.settings.confirmMultilinePaste {
+            pendingMultilinePaste = PendingMultilinePaste(pane: pane, text: command.payloadToSend)
+            return
+        }
+        pane.sendText(command.payloadToSend)
     }
 
     private func loadM5Stores() {
-        portForwardRules = (try? portForwardStore.load()) ?? []
-        quickCommands = (try? quickCommandStore.load()) ?? QuickCommandStore.builtInDefaults
+        let pfResult = portForwardStore.loadSafely()
+        portForwardRules = pfResult.items
+        if let warning = pfResult.warningMessage, lastErrorMessage == nil {
+            lastErrorMessage = warning
+        }
+
+        let qcResult = quickCommandStore.loadSafely()
+        quickCommands = qcResult.items
+        if let warning = qcResult.warningMessage, lastErrorMessage == nil {
+            lastErrorMessage = warning
+        }
     }
 
     private func persistPortForwards() {
@@ -1061,9 +1431,29 @@ final class AppState {
         return nextRecoveryKey
     }
 
-    func restoreVaultFromBackup(backupURL: URL, masterPassword: String) throws {
+    /// 从加密备份恢复凭据保险库：若当前已初始化保险库，须先强鉴权（主密码或 macOS 系统身份）、验证备份口令可解密，再断开全部活动连接并替换保险库。
+    func restoreVaultFromBackup(
+        backupURL: URL,
+        backupMasterPassword: String,
+        currentMasterPassword: String? = nil,
+        requireSystemAuth: Bool = false
+    ) async throws {
+        if credentialVault.vaultExists {
+            if isVaultUnlocked && !requireSystemAuth {
+                try credentialVault.verifyMasterPassword(currentMasterPassword ?? "")
+            } else {
+                let authenticated = try await BiometricUnlockService.authenticateDeviceOwner(
+                    reason: "验证 macOS 账户身份以从加密备份恢复并替换当前 HarmonyTerm 凭据保险库"
+                )
+                guard authenticated else {
+                    throw BiometricUnlockError.failed("macOS 系统身份验证未通过")
+                }
+            }
+            try credentialVault.verifyBackup(at: backupURL, masterPassword: backupMasterPassword)
+            await teardownAllActiveSessionsForVaultReplacement()
+        }
         clearTouchIDSecret()
-        try credentialVault.restoreVaultFromBackup(backupURL: backupURL, masterPassword: masterPassword)
+        try credentialVault.restoreVaultFromBackup(backupURL: backupURL, masterPassword: backupMasterPassword)
         handleUnlockSuccess()
     }
 
@@ -1072,7 +1462,25 @@ final class AppState {
         sealedSessionSecret = nil
     }
 
+    private func dismissAllTransientModals() {
+        isPresentingQuickCommands = false
+        isPresentingNewSessionSheet = false
+        isPresentingImportSheet = false
+        isPresentingCommandPalette = false
+        isPresentingAboutSheet = false
+        editingSession = nil
+        portForwardingSession = nil
+        pendingSessionReconnectPrompt = nil
+        pendingMultilinePaste = nil
+        editorTabPendingClose = nil
+        terminalTabPendingClose = nil
+        terminalTabPendingRename = nil
+        pendingCloseOtherTabsKeepingID = nil
+        unlockSheetMode = nil
+    }
+
     func lockApp() {
+        BiometricUnlockService.invalidateAvailabilityCache()
         pendingSavesByToken.removeAll()
         if themeManager.settings.touchIDUnlockEnabled && BiometricUnlockService.isAvailable() {
             sealedSessionSecret = credentialVault.exportSealedSessionSecret()
@@ -1082,8 +1490,52 @@ final class AppState {
         credentialVault.lock()
         refreshVaultStatus()
         if isVaultInitialized {
+            dismissAllTransientModals()
             isScreenLocked = true
+            for window in NSApplication.shared.windows {
+                window.makeFirstResponder(nil)
+            }
         }
+    }
+
+    /// 在重置或备份覆盖现有保险库前统一清场断开全部活动连接、编辑器、SFTP 面板与后台 ControlMaster，防止借操作绕过锁定。
+    private func teardownAllActiveSessionsForVaultReplacement() async {
+        dismissAllTransientModals()
+        for pending in pendingPrompts {
+            pending.completion(AskpassInteractiveAnswer(approved: false))
+        }
+        pendingPrompts.removeAll()
+        pendingSavesByToken.removeAll()
+        promptGenerationByToken.removeAll()
+        pendingSessionAfterUnlock = nil
+        pendingDuplicateSessionAfterUnlock = nil
+        activeForwardIDs.removeAll()
+
+        for fm in fileManagersBySessionID.values {
+            fm.disconnectImmediately()
+        }
+        fileManagersBySessionID.removeAll()
+
+        for window in NSApplication.shared.windows where window.title.hasPrefix("文件管理") {
+            window.close()
+        }
+        openDualPaneWindowCounts.removeAll()
+
+        editorTabs.removeAll()
+        activeEditorTabID = nil
+        isEditorFilePanelVisible = false
+
+        for tab in tabs {
+            tab.terminateProcess()
+        }
+        tabs.removeAll()
+        activeTabID = nil
+
+        let reg = controlMasterRegistry
+        await Task.detached(priority: .userInitiated) {
+            reg.closeAllMasters()
+        }.value
+        updateAppNapAssertion()
     }
 
     /// 强鉴权并安全重置保险库：验证主密码或 macOS 系统身份，先强制断开所有终端/编辑器/SFTP/Socket 防绕过，再自动加密归档旧文件后清除。
@@ -1099,45 +1551,7 @@ final class AppState {
             }
         }
 
-        for pending in pendingPrompts {
-            pending.completion(AskpassInteractiveAnswer(approved: false))
-        }
-        pendingPrompts.removeAll()
-        pendingSavesByToken.removeAll()
-        promptGenerationByToken.removeAll()
-        pendingSessionAfterUnlock = nil
-        pendingDuplicateSessionAfterUnlock = nil
-        activeForwardIDs.removeAll()
-        isPresentingCommandPalette = false
-
-        for fm in fileManagersBySessionID.values {
-            fm.disconnectImmediately()
-        }
-        fileManagersBySessionID.removeAll()
-
-        for window in NSApplication.shared.windows where window.title.hasPrefix("文件管理") {
-            window.close()
-        }
-        openDualPaneWindowCounts.removeAll()
-
-        editorTabs.removeAll()
-        activeEditorTabID = nil
-        editorTabPendingClose = nil
-        isEditorFilePanelVisible = false
-
-        for tab in tabs {
-            tab.terminateProcess()
-        }
-        tabs.removeAll()
-        activeTabID = nil
-        terminalTabPendingClose = nil
-        terminalTabPendingRename = nil
-
-        let reg = controlMasterRegistry
-        await Task.detached(priority: .userInitiated) {
-            reg.closeAllMasters()
-        }.value
-        updateAppNapAssertion()
+        await teardownAllActiveSessionsForVaultReplacement()
 
         clearTouchIDSecret()
         let backupURL = try credentialVault.resetVaultWithBackup()
@@ -1167,6 +1581,7 @@ final class AppState {
     }
 
     private func handleUnlockSuccess(clearUnlockSheetMode: Bool = true) {
+        BiometricUnlockService.invalidateAvailabilityCache()
         refreshVaultStatus()
         isScreenLocked = false
         if clearUnlockSheetMode {
@@ -1428,6 +1843,10 @@ final class AppState {
     // MARK: - 生命周期与监控
 
     private func startMonitoring() {
+        themeManager.onSettingsSaveError = { [weak self] message in
+            self?.lastErrorMessage = message
+        }
+
         themeManager.onAppearanceOrThemeChanged = { [weak self] in
             guard let self else { return }
             self.lastUserActivityAt = Date()
@@ -1525,19 +1944,24 @@ final class AppState {
         }
     }
 
-    func inspectQuitSummary() -> QuitCheckSummary {
-        let liveSockets = controlMasterRegistry.liveSocketPaths()
+    func inspectQuitSummaryAsync() async -> QuitCheckSummary {
+        let reg = controlMasterRegistry
+        let liveCount = await Task.detached(priority: .userInitiated) {
+            reg.liveSocketPaths().count
+        }.value
+        // D20: 在异步探测 socket 之后重新采集编辑器脏态与传输状态，避免探测期间产生的新修改被漏检。
         let dirtyEditors = editorTabs.filter(\.isDirty).count
         let activeTransfers = fileManagersBySessionID.values.filter(\.hasActiveTransfers).count
         return QuitCheckSummary(
-            liveControlSocketCount: liveSockets.count,
+            liveControlSocketCount: liveCount,
             dirtyEditorCount: dirtyEditors,
             activeTransferCount: activeTransfers
         )
     }
 
-    func shutdownAllConnections() {
+    private func prepareShutdownOnMainActor() {
         guard !hasCompletedShutdown else { return }
+        isShuttingDown = true
         hasCompletedShutdown = true
         networkMonitor.stop()
         antiIdleTimer?.invalidate()
@@ -1575,11 +1999,27 @@ final class AppState {
         for tab in tabs {
             tab.terminateProcess()
         }
-        controlMasterRegistry.closeAllMasters()
         if let activity = appNapActivity {
             ProcessInfo.processInfo.endActivity(activity)
             appNapActivity = nil
         }
+    }
+
+    func shutdownAllConnectionsAsync() async {
+        prepareShutdownOnMainActor()
+        guard !hasClosedControlMasters else { return }
+        hasClosedControlMasters = true
+        let reg = controlMasterRegistry
+        await Task.detached(priority: .userInitiated) {
+            reg.closeAllMasters()
+        }.value
+    }
+
+    func shutdownAllConnections() {
+        prepareShutdownOnMainActor()
+        guard !hasClosedControlMasters else { return }
+        hasClosedControlMasters = true
+        controlMasterRegistry.closeAllMasters()
     }
 
     private func handleNetworkOrSystemRestored() {
