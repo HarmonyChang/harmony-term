@@ -6,6 +6,7 @@ import SwiftUI
 struct RemoteEditorView: View {
     @Bindable var tab: EditorTabModel
     let themeManager: ThemeManager
+    let isScreenLocked: Bool
     @State private var isConfirmingForceOverwrite = false
 
     var body: some View {
@@ -49,7 +50,16 @@ struct RemoteEditorView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(p.border.swiftUIColor, lineWidth: 1)
         )
-        .sheet(isPresented: $tab.isPresentingDiffSheet) {
+        .onChange(of: isScreenLocked) { _, locked in
+            if locked {
+                isConfirmingForceOverwrite = false
+                tab.isPresentingDiffSheet = false
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { !isScreenLocked && tab.isPresentingDiffSheet },
+            set: { tab.isPresentingDiffSheet = $0 }
+        )) {
             if let conflict = tab.conflictState {
                 EditorDiffSheetView(tab: tab, conflict: conflict, themeManager: themeManager)
             }
@@ -98,6 +108,13 @@ struct RemoteEditorView: View {
             .controlSize(.small)
             .frame(width: 112)
             .help("切换文本保存编码（遇到非兼容字符时请切换为 UTF-8）")
+            .onChange(of: tab.encoding) { oldEncoding, newEncoding in
+                if newEncoding.bomBytes == nil {
+                    tab.hasBOM = false
+                } else if (oldEncoding == .utf16LE || oldEncoding == .utf16BE) && newEncoding == .utf8 {
+                    tab.hasBOM = false
+                }
+            }
 
             Picker("换行", selection: $tab.lineEnding) {
                 ForEach(TextLineEnding.allCases) { ending in
@@ -193,7 +210,13 @@ struct RemoteEditorView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(p.elev.swiftUIColor)
-        .alert("确认强制覆盖远端文件？", isPresented: $isConfirmingForceOverwrite) {
+        .alert(
+            "确认强制覆盖远端文件？",
+            isPresented: Binding(
+                get: { !isScreenLocked && isConfirmingForceOverwrite },
+                set: { isConfirmingForceOverwrite = $0 }
+            )
+        ) {
             Button("取消", role: .cancel) {}
             Button("确认强制覆盖", role: .destructive) {
                 Task { await tab.save(forceOverwrite: true) }

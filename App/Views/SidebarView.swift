@@ -203,10 +203,15 @@ struct SidebarView: View {
             }
         }
         .adaptiveGlassSurface(palette: p, cornerRadius: HTRadius.sidebar)
+        .onChange(of: appState.isScreenLocked) { _, locked in
+            if locked {
+                sessionPendingDelete = nil
+            }
+        }
         .alert(
             "确定删除会话「\(sessionPendingDelete?.name ?? "")」？",
             isPresented: Binding(
-                get: { sessionPendingDelete != nil },
+                get: { !appState.isScreenLocked && sessionPendingDelete != nil },
                 set: { if !$0 { sessionPendingDelete = nil } }
             ),
             presenting: sessionPendingDelete

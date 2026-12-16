@@ -147,3 +147,141 @@ public struct TerminalReconnectPolicy: Equatable, Sendable {
         )
     }
 }
+
+/// 解析 OpenSSH 主机指纹变更输出（支持窄分屏软换行拼接、~/.ssh 路径白名单校验与 ProxyJump 异端口保护）。
+public enum SSHHostKeyOutputParser {
+    public struct RowFragment: Sendable, Equatable {
+        public let text: String
+        public let isWrapped: Bool
+        public let endsWithTrailingSpace: Bool
+
+        public init(text: String, isWrapped: Bool, endsWithTrailingSpace: Bool = false) {
+            self.text = text
+            self.isWrapped = isWrapped
+            self.endsWithTrailingSpace = endsWithTrailingSpace
+        }
+    }
+
+    public static func joinWrappedRows(_ rows: [RowFragment]) -> [String] {
+        var logicalLines: [String] = []
+        var previousEndedWithSpace = false
+        for row in rows {
+            if row.isWrapped, !logicalLines.isEmpty {
+                if previousEndedWithSpace && !row.text.hasPrefix(" ") {
+                    logicalLines[logicalLines.count - 1] += " " + row.text
+                } else {
+                    logicalLines[logicalLines.count - 1] += row.text
+                }
+            } else {
+                logicalLines.append(row.text)
+            }
+            previousEndedWithSpace = row.endsWithTrailingSpace
+        }
+        return logicalLines
+    }
+
+    public static func validatedKnownHostsPath(
+        _ rawPath: String?,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard let rawPath else { return nil }
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expanded: String
+        if trimmed == "~" {
+            expanded = homeDirectory.path
+        } else if trimmed.hasPrefix("~/") {
+            expanded = homeDirectory.appendingPathComponent(String(trimmed.dropFirst(2))).path
+        } else {
+            expanded = (trimmed as NSString).expandingTildeInPath
+        }
+        let targetURL = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
+        let sshDirURL = homeDirectory.appendingPathComponent(".ssh", isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        let sshPrefix = sshDirURL.path.hasSuffix("/") ? sshDirURL.path : sshDirURL.path + "/"
+        guard targetURL.path.hasPrefix(sshPrefix) else {
+            return nil
+        }
+        return targetURL.path
+    }
+
+    public static func parseOffendingKnownHostsPath(
+        from output: String,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = line.lowercased()
+            guard lower.contains("offending "), let keyInRange = lower.range(of: " key in ") else {
+                continue
+            }
+            let suffixStart = line.index(
+                line.startIndex,
+                offsetBy: lower.distance(from: lower.startIndex, to: keyInRange.upperBound)
+            )
+            var pathPart = String(line[suffixStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let colonIdx = pathPart.lastIndex(of: ":") {
+                let lineNum = pathPart[pathPart.index(after: colonIdx)...]
+                if !lineNum.isEmpty && lineNum.allSatisfy(\.isNumber) {
+                    pathPart = String(pathPart[..<colonIdx])
+                }
+            }
+            if let validated = validatedKnownHostsPath(pathPart, homeDirectory: homeDirectory) {
+                return validated
+            }
+        }
+        return nil
+    }
+
+    public static func parseChangedHost(from output: String) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = line.lowercased()
+            guard let startRange = lower.range(of: "host key for "),
+                  let endRange = lower.range(of: " has changed", range: startRange.upperBound ..< lower.endIndex) else {
+                continue
+            }
+            let startOffset = lower.distance(from: lower.startIndex, to: startRange.upperBound)
+            let endOffset = lower.distance(from: lower.startIndex, to: endRange.lowerBound)
+            let sIdx = line.index(line.startIndex, offsetBy: startOffset)
+            let eIdx = line.index(line.startIndex, offsetBy: endOffset)
+            let extracted = String(line[sIdx ..< eIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !extracted.isEmpty {
+                return extracted
+            }
+        }
+        return nil
+    }
+
+    public static func resolveRemovalTarget(
+        output: String,
+        sessionHost: String,
+        resolvedHostName: String?,
+        sessionPort: Int,
+        proxyJump: String?
+    ) -> String? {
+        let trimmedResolved = resolvedHostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedSessionHost = sessionHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackHost = trimmedResolved.isEmpty ? trimmedSessionHost : trimmedResolved
+
+        let parsedChangedHost = parseChangedHost(from: output)
+        let rawHost = parsedChangedHost ?? fallbackHost
+        guard !rawHost.isEmpty else { return nil }
+        if rawHost.hasPrefix("[") && rawHost.contains("]:") {
+            return rawHost
+        }
+        let unwrapped = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[] \t\r\n"))
+        guard !unwrapped.isEmpty else { return nil }
+
+        let hasProxyJump = !(proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if parsedChangedHost != nil, hasProxyJump {
+            // OpenSSH 对非 22 端口跳板机会自动输出 `[bastion]:port`；当输出为裸主机名且不同于目标机时，说明是默认 22 端口跳板机，切勿误拼目标机端口。
+            let targetCandidates = [trimmedSessionHost, trimmedResolved]
+                .map { $0.lowercased() }
+                .filter { !$0.isEmpty }
+            if !targetCandidates.contains(unwrapped.lowercased()) {
+                return unwrapped
+            }
+        }
+        return sessionPort == 22 ? unwrapped : "[\(unwrapped)]:\(sessionPort)"
+    }
+}

@@ -78,7 +78,7 @@ xcodebuild -project HarmonyTerm.xcodeproj -scheme HarmonyTerm -configuration Rel
 | --- | --- |
 | `⌘T` | New local terminal tab |
 | `⌘N` | New SSH / local session |
-| `⌘⇧N` | New main window |
+| `⌘⇧N` | Show main window |
 | `⌘I` | Import WindTerm / `~/.ssh/config` sessions |
 | `⌘K` | Open command palette |
 | `⌃⌘S` | Show / hide session sidebar |

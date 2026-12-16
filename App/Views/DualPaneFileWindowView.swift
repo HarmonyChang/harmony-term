@@ -49,6 +49,7 @@ struct DualPaneFileWindowView: View {
                 }
             }
             .disabled(appState.isScreenLocked)
+            .allowsHitTesting(!appState.isScreenLocked)
 
             if appState.isScreenLocked {
                 LockScreenOverlayView(appState: appState, themeManager: themeManager) {
@@ -62,6 +63,18 @@ struct DualPaneFileWindowView: View {
         }
         .onDisappear {
             appState.unregisterDualPaneWindow(sessionID: sessionID)
+        }
+        .onChange(of: appState.isScreenLocked) { _, locked in
+            if locked {
+                isPresentingMkdir = false
+                renamingEntry = nil
+                chmodEntry = nil
+                entriesPendingDelete = []
+                pendingUploadURLs = nil
+                if localUnlockMode != .recover {
+                    localUnlockMode = nil
+                }
+            }
         }
         .sheet(item: $localUnlockMode) { mode in
             MasterPasswordSheetView(mode: mode, appState: appState, themeManager: themeManager)
@@ -118,7 +131,10 @@ struct DualPaneFileWindowView: View {
         }
         .padding(12)
         .background(p.bg.swiftUIColor)
-        .sheet(isPresented: $isPresentingMkdir) {
+        .sheet(isPresented: Binding(
+            get: { !appState.isScreenLocked && isPresentingMkdir },
+            set: { isPresentingMkdir = $0 }
+        )) {
             RemoteNamePromptSheet(
                 title: "新建远端文件夹",
                 message: "将在 \(model.remoteCurrentPath) 下创建目录：",
@@ -129,7 +145,10 @@ struct DualPaneFileWindowView: View {
                 Task { await model.createRemoteDirectory(name: name) }
             }
         }
-        .sheet(item: $renamingEntry) { entry in
+        .sheet(item: Binding(
+            get: { appState.isScreenLocked ? nil : renamingEntry },
+            set: { renamingEntry = $0 }
+        )) { entry in
             RemoteNamePromptSheet(
                 title: "重命名远端项目",
                 message: "输入 \(entry.name) 的新名称：",
@@ -149,7 +168,10 @@ struct DualPaneFileWindowView: View {
                 }
             }
         }
-        .sheet(item: $chmodEntry) { entry in
+        .sheet(item: Binding(
+            get: { appState.isScreenLocked ? nil : chmodEntry },
+            set: { chmodEntry = $0 }
+        )) { entry in
             RemoteChmodSheet(
                 entry: entry,
                 octalMode: entry.attributes.permissionsOctalString,
@@ -161,7 +183,7 @@ struct DualPaneFileWindowView: View {
         .confirmationDialog(
             deleteConfirmationTitle,
             isPresented: Binding(
-                get: { !entriesPendingDelete.isEmpty },
+                get: { !appState.isScreenLocked && !entriesPendingDelete.isEmpty },
                 set: { if !$0 { entriesPendingDelete = [] } }
             ),
             titleVisibility: .visible
@@ -180,7 +202,7 @@ struct DualPaneFileWindowView: View {
         .alert(
             "确认上传到远端目录？",
             isPresented: Binding(
-                get: { !(pendingUploadURLs ?? []).isEmpty },
+                get: { !appState.isScreenLocked && !(pendingUploadURLs ?? []).isEmpty },
                 set: { if !$0 { pendingUploadURLs = nil } }
             ),
             presenting: pendingUploadURLs
@@ -774,9 +796,10 @@ struct DualPaneFileWindowView: View {
                 .stroke(isRemoteDropTargeted ? p.accent.swiftUIColor : p.border.swiftUIColor, lineWidth: isRemoteDropTargeted ? 2 : 1)
         )
         .onDrop(of: [UTType.fileURL], isTargeted: $isRemoteDropTargeted) { providers in
+            guard !appState.isScreenLocked else { return false }
             Task {
                 let urls = await DropURLDecoder.extractFileURLs(from: providers)
-                if !urls.isEmpty {
+                if !appState.isScreenLocked, !urls.isEmpty {
                     pendingUploadURLs = urls
                 }
             }

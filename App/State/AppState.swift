@@ -147,8 +147,14 @@ final class AppState {
     private var idleLockTimer: Timer?
     private var activityMonitor: Any?
     private(set) var isShuttingDown = false
+    private(set) var isInspectingQuit = false
     private var hasCompletedShutdown = false
     private var hasClosedControlMasters = false
+    private var isClosingControlMasters = false
+
+    var isInteractionBlocked: Bool {
+        isScreenLocked || isShuttingDown || isInspectingQuit
+    }
 
     init(
         sessionStore: SessionStore = SessionStore(),
@@ -202,21 +208,41 @@ final class AppState {
         cleanupStaleRuntimeArtifactsOnStartup()
     }
 
-    /// 启动后后台清理上次异常崩溃残留的死 ControlMaster socket 与 `$TMPDIR/ht-log-*` 临时暂存目录（D23）。
+    /// 启动后后台清理上次异常崩溃残留的死 ControlMaster socket 与非当前进程的 `$TMPDIR/ht-log-*` 临时暂存目录（D23/V8）。
     private func cleanupStaleRuntimeArtifactsOnStartup() {
         let reg = controlMasterRegistry
+        let currentPID = getpid()
+        let currentPIDPrefix = "ht-log-\(currentPID)-"
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory
+        // 在主线程同步快照启动前已存在的暂存目录，彻底消除后台清理与启动 2.5s 内新开日志录制的竞态。
+        let startupSnapshotURLs = ((try? fm.contentsOfDirectory(
+            at: tmpDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsSubdirectoryDescendants]
+        )) ?? []).filter { $0.lastPathComponent.hasPrefix("ht-log-") }
+
         Task.detached(priority: .utility) {
             _ = reg.liveSocketPaths(includeOnDiskControlDirectory: true)
-            let fm = FileManager.default
-            let tmpDir = fm.temporaryDirectory
-            if let entries = try? fm.contentsOfDirectory(
-                at: tmpDir,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsSubdirectoryDescendants]
-            ) {
-                for url in entries where url.lastPathComponent.hasPrefix("ht-log-") {
-                    try? fm.removeItem(at: url)
+            let bgFM = FileManager.default
+            for url in startupSnapshotURLs {
+                let name = url.lastPathComponent
+                if name.hasPrefix(currentPIDPrefix) {
+                    continue
                 }
+                let suffix = name.dropFirst("ht-log-".count)
+                if let dashIdx = suffix.firstIndex(of: "-"),
+                   let ownerPID = pid_t(suffix[..<dashIdx]),
+                   ownerPID > 0 {
+                    if ownerPID == currentPID {
+                        continue
+                    }
+                    // 若其他进程仍存活则不误删其日志暂存目录。
+                    if Darwin.kill(ownerPID, 0) == 0 || errno != ESRCH {
+                        continue
+                    }
+                }
+                try? bgFM.removeItem(at: url)
             }
         }
     }
@@ -548,8 +574,9 @@ final class AppState {
                 failures.append("快捷命令：\(error.localizedDescription)")
             }
         }
-        if themeManager.isSettingsWriteLocked {
-            themeManager.resetCorruptedSettingsAndUnlock()
+        if themeManager.isSettingsWriteLocked,
+           let settingsErr = themeManager.resetCorruptedSettingsAndUnlock() {
+            failures.append(settingsErr)
         }
         lastErrorMessage = failures.isEmpty ? nil : "部分配置恢复写入失败：\(failures.joined(separator: "；"))"
     }
@@ -636,6 +663,12 @@ final class AppState {
             Task { @MainActor [weak self] in
                 await self?.reconcileActiveForwards(for: sessionID)
             }
+        }
+        tab.onLogWriteError = { [weak self] message in
+            self?.lastErrorMessage = message
+        }
+        tab.onSplitPaneClosed = { [weak self] closedPane in
+            self?.clearPendingMultilinePaste(ifMatches: closedPane)
         }
         tabs.append(tab)
         activeTabID = tab.id
@@ -779,6 +812,9 @@ final class AppState {
     }
 
     func selectRelativeTab(delta: Int) {
+        if let keyWindow = NSApp.keyWindow, keyWindow.title != HarmonyTermCore.appName {
+            return
+        }
         let totalCount = tabs.count + editorTabs.count
         guard totalCount > 1 else { return }
 
@@ -799,10 +835,13 @@ final class AppState {
         }
     }
 
-    func confirmPendingMultilinePaste() {
-        guard let pending = pendingMultilinePaste else { return }
-        pendingMultilinePaste = nil
-        pending.pane.performConfirmedPaste(pending.text)
+    func confirmPendingMultilinePaste(_ pending: PendingMultilinePaste? = nil) {
+        guard let target = pending ?? pendingMultilinePaste else { return }
+        if pendingMultilinePaste?.id == target.id || pending == nil {
+            pendingMultilinePaste = nil
+        }
+        guard !isScreenLocked, containsPane(target.pane) else { return }
+        target.pane.performConfirmedPaste(target.text)
         requestFocusActiveTerminal()
     }
 
@@ -827,6 +866,7 @@ final class AppState {
         guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let tab = tabs[index]
         if let survivingChild = tab.detachSplitPaneForPromotion() {
+            clearPendingMultilinePaste(ifMatches: tab)
             survivingChild.isFilePanelVisible = tab.isFilePanelVisible
             tab.terminateProcess()
             survivingChild.onAutoCloseRequested = { [weak self, weak survivingChild] in
@@ -835,6 +875,9 @@ final class AppState {
             }
             survivingChild.onFocusRequested = { [weak self] in
                 self?.requestFocusActiveTerminal()
+            }
+            survivingChild.onSplitPaneClosed = { [weak self] closedPane in
+                self?.clearPendingMultilinePaste(ifMatches: closedPane)
             }
             tabs[index] = survivingChild
             if pendingCloseOtherTabsKeepingID == tabID {
@@ -863,10 +906,18 @@ final class AppState {
     }
 
     func closeActiveTabOrWindow() {
-        if let keyWindow = NSApp.keyWindow,
-           (keyWindow.sheetParent != nil || keyWindow.title != HarmonyTermCore.appName) {
-            keyWindow.performClose(nil)
-            return
+        guard !isShuttingDown, !isInspectingQuit else { return }
+        if let keyWindow = NSApp.keyWindow {
+            // 若当前聚焦在 sheet 上或窗口正挂有模态 sheet（如恢复密钥展示页），交由 sheet 自身交互控制，禁止 ⌘W 穿透或绕过禁用关闭。
+            if keyWindow.sheetParent != nil || keyWindow.attachedSheet != nil {
+                return
+            }
+            if keyWindow.title != HarmonyTermCore.appName {
+                if keyWindow.styleMask.contains(.closable) {
+                    keyWindow.performClose(nil)
+                }
+                return
+            }
         }
         guard !isScreenLocked else { return }
         if activeEditorTabID != nil || activeTabID != nil {
@@ -1110,6 +1161,12 @@ final class AppState {
                 }
             }
         }
+        for tab in tabs where tab.session.id == id {
+            tab.isFilePanelVisible = false
+        }
+        if activeEditorTab?.sessionID == id {
+            isEditorFilePanelVisible = false
+        }
         cleanupUnusedFileManagerIfNeeded(for: id, force: true)
     }
 
@@ -1181,11 +1238,22 @@ final class AppState {
         tab.split(axis: axis)
     }
 
-    func closeActiveSplitPane() {
-        if let child = activeTab?.splitPane, pendingMultilinePaste?.pane === child {
+    private func clearPendingMultilinePaste(ifMatches pane: TerminalTabModel) {
+        if pendingMultilinePaste?.pane === pane {
             pendingMultilinePaste = nil
         }
-        activeTab?.closeSplitPane()
+    }
+
+    func closeSplitPane(of tab: TerminalTabModel) {
+        if let child = tab.splitPane {
+            clearPendingMultilinePaste(ifMatches: child)
+        }
+        tab.closeSplitPane()
+    }
+
+    func closeActiveSplitPane() {
+        guard let activeTab else { return }
+        closeSplitPane(of: activeTab)
     }
 
     func toggleLogOnActivePane() {
@@ -1480,6 +1548,12 @@ final class AppState {
     }
 
     func lockApp() {
+        guard !isScreenLocked else {
+            for window in NSApplication.shared.windows where window.attachedSheet == nil {
+                window.makeFirstResponder(nil)
+            }
+            return
+        }
         BiometricUnlockService.invalidateAvailabilityCache()
         pendingSavesByToken.removeAll()
         if themeManager.settings.touchIDUnlockEnabled && BiometricUnlockService.isAvailable() {
@@ -1834,6 +1908,17 @@ final class AppState {
 
     private func revokeAskpassTicket(_ token: String, clearPendingSaves: Bool = true) {
         askpassServer.revokeTicket(token: token)
+        var cancelledPrompts: [PendingPromptItem] = []
+        pendingPrompts.removeAll { item in
+            if item.prompt.token == token {
+                cancelledPrompts.append(item)
+                return true
+            }
+            return false
+        }
+        for item in cancelledPrompts {
+            item.completion(AskpassInteractiveAnswer(approved: false))
+        }
         if clearPendingSaves {
             pendingSavesByToken.removeValue(forKey: token)
             promptGenerationByToken.removeValue(forKey: token)
@@ -1945,6 +2030,8 @@ final class AppState {
     }
 
     func inspectQuitSummaryAsync() async -> QuitCheckSummary {
+        isInspectingQuit = true
+        defer { isInspectingQuit = false }
         let reg = controlMasterRegistry
         let liveCount = await Task.detached(priority: .userInitiated) {
             reg.liveSocketPaths().count
@@ -2007,12 +2094,14 @@ final class AppState {
 
     func shutdownAllConnectionsAsync() async {
         prepareShutdownOnMainActor()
-        guard !hasClosedControlMasters else { return }
-        hasClosedControlMasters = true
+        guard !hasClosedControlMasters, !isClosingControlMasters else { return }
+        isClosingControlMasters = true
         let reg = controlMasterRegistry
         await Task.detached(priority: .userInitiated) {
             reg.closeAllMasters()
         }.value
+        isClosingControlMasters = false
+        hasClosedControlMasters = true
     }
 
     func shutdownAllConnections() {

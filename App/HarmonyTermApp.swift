@@ -76,7 +76,7 @@ struct HarmonyTermApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(HarmonyTermCore.appName, id: "main") {
+        Window(HarmonyTermCore.appName, id: "main") {
             MainWindowView(appState: appState, themeManager: themeManager)
                 .frame(minWidth: 780, minHeight: 500)
                 .preferredColorScheme(themeManager.preferredColorScheme)
@@ -122,11 +122,13 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.triggerAutoUpdateCheckOnAbout = false
                 appState.isPresentingAboutSheet = true
             }
+            .disabled(appState.isInteractionBlocked)
 
             Button("检查更新...") {
                 appState.triggerAutoUpdateCheckOnAbout = true
                 appState.isPresentingAboutSheet = true
             }
+            .disabled(appState.isInteractionBlocked)
         }
 
         CommandGroup(replacing: .newItem) {
@@ -134,24 +136,25 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.openQuickLocalShell()
             }
             .keyboardShortcut("t", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
             Button("新建会话...") {
                 appState.isPresentingNewSessionSheet = true
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
-            Button("新建主窗口") {
+            Button("显示主窗口") {
                 openWindow(id: "main")
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(appState.isInteractionBlocked)
 
             Button("导入会话...") {
                 appState.isPresentingImportSheet = true
             }
             .keyboardShortcut("i", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
             Divider()
 
@@ -159,6 +162,7 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.closeActiveTabOrWindow()
             }
             .keyboardShortcut("w", modifiers: .command)
+            .disabled(appState.isShuttingDown || appState.isInspectingQuit)
         }
 
         CommandGroup(replacing: .saveItem) {
@@ -166,7 +170,7 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.saveActiveEditor()
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(appState.isScreenLocked || appState.activeEditorTab == nil)
+            .disabled(appState.isInteractionBlocked || appState.activeEditorTab == nil)
         }
 
         CommandGroup(after: .textEditing) {
@@ -174,19 +178,19 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.showFindInActiveTerminal()
             }
             .keyboardShortcut("f", modifiers: .command)
-            .disabled(appState.isScreenLocked || (appState.activeTab == nil && appState.activeEditorTab == nil))
+            .disabled(appState.isInteractionBlocked || (appState.activeTab == nil && appState.activeEditorTab == nil))
 
             Button("命令面板") {
                 appState.isPresentingCommandPalette.toggle()
             }
             .keyboardShortcut("k", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
             Button("立即锁定") {
                 appState.lockApp()
             }
             .keyboardShortcut("l", modifiers: [.command, .shift])
-            .disabled(!appState.isVaultInitialized || appState.isScreenLocked)
+            .disabled(!appState.isVaultInitialized || appState.isInteractionBlocked)
 
             Divider()
 
@@ -194,19 +198,19 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.splitActiveTab(axis: .horizontal)
             }
             .keyboardShortcut("d", modifiers: .command)
-            .disabled(appState.isScreenLocked || appState.activeEditorTab != nil || appState.activeTab == nil)
+            .disabled(appState.isInteractionBlocked || appState.activeEditorTab != nil || appState.activeTab == nil)
 
             Button("上下分屏") {
                 appState.splitActiveTab(axis: .vertical)
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
-            .disabled(appState.isScreenLocked || appState.activeEditorTab != nil || appState.activeTab == nil)
+            .disabled(appState.isInteractionBlocked || appState.activeEditorTab != nil || appState.activeTab == nil)
 
             Button("关闭分屏") {
                 appState.closeActiveSplitPane()
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
-            .disabled(appState.isScreenLocked || appState.activeEditorTab != nil || appState.activeTab?.splitPane == nil)
+            .disabled(appState.isInteractionBlocked || appState.activeEditorTab != nil || appState.activeTab?.splitPane == nil)
         }
 
         CommandGroup(after: .toolbar) {
@@ -214,13 +218,13 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.toggleSidebar()
             }
             .keyboardShortcut("s", modifiers: [.control, .command])
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
             Button("显示 / 隐藏文件面板") {
                 appState.toggleFilePanel()
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
-            .disabled(appState.isScreenLocked || (appState.activeTab?.session.protocolType != .ssh && appState.activeEditorTab == nil))
+            .disabled(appState.isInteractionBlocked || (appState.activeTab?.session.protocolType != .ssh && appState.activeEditorTab == nil))
 
             Divider()
 
@@ -228,19 +232,19 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.adjustTerminalFontSize(delta: 1)
             }
             .keyboardShortcut("=", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
             Button("减小终端字号") {
                 appState.adjustTerminalFontSize(delta: -1)
             }
             .keyboardShortcut("-", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
 
             Button("重置终端字号") {
                 appState.resetTerminalFontSize()
             }
             .keyboardShortcut("0", modifiers: .command)
-            .disabled(appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
         }
 
         CommandMenu("标签") {
@@ -248,13 +252,13 @@ private struct HarmonyTermMenuCommands: Commands {
                 appState.selectRelativeTab(delta: -1)
             }
             .keyboardShortcut("[", modifiers: [.command, .shift])
-            .disabled(appState.isScreenLocked || appState.tabs.count + appState.editorTabs.count < 2)
+            .disabled(appState.isInteractionBlocked || appState.tabs.count + appState.editorTabs.count < 2)
 
             Button("下一个标签") {
                 appState.selectRelativeTab(delta: 1)
             }
             .keyboardShortcut("]", modifiers: [.command, .shift])
-            .disabled(appState.isScreenLocked || appState.tabs.count + appState.editorTabs.count < 2)
+            .disabled(appState.isInteractionBlocked || appState.tabs.count + appState.editorTabs.count < 2)
 
             Divider()
 
@@ -263,7 +267,7 @@ private struct HarmonyTermMenuCommands: Commands {
                     appState.selectTab(atOneBasedIndex: index)
                 }
                 .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
-                .disabled(appState.isScreenLocked || (appState.tabs.isEmpty && appState.editorTabs.isEmpty))
+                .disabled(appState.isInteractionBlocked || (appState.tabs.isEmpty && appState.editorTabs.isEmpty))
             }
         }
     }

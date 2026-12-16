@@ -12,6 +12,7 @@ struct FilePanelView: View {
     @Bindable var model: FileManagerModel
     let themeManager: ThemeManager
     @Binding var dockEdge: FilePanelDockEdge
+    let isScreenLocked: Bool
     let onOpenFile: (SFTPDirectoryEntry) -> Void
     let onOpenDualPane: () -> Void
     let onClose: () -> Void
@@ -67,18 +68,31 @@ struct FilePanelView: View {
                 .stroke(isDropTargeted ? p.accent.swiftUIColor : p.border.swiftUIColor, lineWidth: isDropTargeted ? 2 : 1)
         )
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard !isScreenLocked else { return false }
             Task {
                 let urls = await DropURLDecoder.extractFileURLs(from: providers)
-                if !urls.isEmpty {
+                if !isScreenLocked, !urls.isEmpty {
                     pendingUploadURLs = urls
                 }
             }
             return true
         }
+        .onChange(of: isScreenLocked) { _, locked in
+            if locked {
+                isPresentingMkdir = false
+                renamingEntry = nil
+                chmodEntry = nil
+                entriesPendingDelete = []
+                pendingUploadURLs = nil
+            }
+        }
         .task(id: model.sessionID) {
             await model.connectIfNeeded()
         }
-        .sheet(isPresented: $isPresentingMkdir) {
+        .sheet(isPresented: Binding(
+            get: { !isScreenLocked && isPresentingMkdir },
+            set: { isPresentingMkdir = $0 }
+        )) {
             RemoteNamePromptSheet(
                 title: "新建远端文件夹",
                 message: "将在 \(model.remoteCurrentPath) 下创建目录：",
@@ -89,7 +103,10 @@ struct FilePanelView: View {
                 Task { await model.createRemoteDirectory(name: name) }
             }
         }
-        .sheet(item: $renamingEntry) { entry in
+        .sheet(item: Binding(
+            get: { isScreenLocked ? nil : renamingEntry },
+            set: { renamingEntry = $0 }
+        )) { entry in
             RemoteNamePromptSheet(
                 title: "重命名",
                 message: "输入 \(entry.name) 的新名称：",
@@ -109,7 +126,10 @@ struct FilePanelView: View {
                 }
             }
         }
-        .sheet(item: $chmodEntry) { entry in
+        .sheet(item: Binding(
+            get: { isScreenLocked ? nil : chmodEntry },
+            set: { chmodEntry = $0 }
+        )) { entry in
             RemoteChmodSheet(
                 entry: entry,
                 octalMode: entry.attributes.permissionsOctalString,
@@ -121,7 +141,7 @@ struct FilePanelView: View {
         .confirmationDialog(
             deleteConfirmationTitle,
             isPresented: Binding(
-                get: { !entriesPendingDelete.isEmpty },
+                get: { !isScreenLocked && !entriesPendingDelete.isEmpty },
                 set: { if !$0 { entriesPendingDelete = [] } }
             ),
             titleVisibility: .visible
@@ -140,7 +160,7 @@ struct FilePanelView: View {
         .alert(
             "确认上传到远端目录？",
             isPresented: Binding(
-                get: { !(pendingUploadURLs ?? []).isEmpty },
+                get: { !isScreenLocked && !(pendingUploadURLs ?? []).isEmpty },
                 set: { if !$0 { pendingUploadURLs = nil } }
             ),
             presenting: pendingUploadURLs

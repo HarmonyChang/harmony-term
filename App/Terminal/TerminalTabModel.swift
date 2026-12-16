@@ -78,23 +78,15 @@ struct SSHDisconnectDiagnosis: Equatable, Sendable {
 final class HarmonyTerminalView: LocalProcessTerminalView {
     var shouldConfirmMultilinePaste: (() -> Bool)?
     var onRequestMultilinePaste: ((String) -> Void)?
-    private var isBypassingPasteConfirmation = false
 
     override func paste(_ sender: Any) {
-        if !isBypassingPasteConfirmation,
-           shouldConfirmMultilinePaste?() == true,
+        if shouldConfirmMultilinePaste?() == true,
            let text = NSPasteboard.general.string(forType: .string),
            text.contains("\n") || text.contains("\r") {
             onRequestMultilinePaste?(text)
             return
         }
         super.paste(sender)
-    }
-
-    func performConfirmedPaste() {
-        isBypassingPasteConfirmation = true
-        defer { isBypassingPasteConfirmation = false }
-        super.paste(self)
     }
 }
 
@@ -131,6 +123,8 @@ final class TerminalTabModel: Identifiable {
     var onFocusRequested: (@MainActor () -> Void)?
     var onMultilinePasteRequested: (@MainActor (TerminalTabModel, String) -> Void)?
     var onDisconnectedStateChanged: (@MainActor (UUID) -> Void)?
+    var onLogWriteError: (@MainActor (String) -> Void)?
+    var onSplitPaneClosed: (@MainActor (TerminalTabModel) -> Void)?
     var lastDisconnectDiagnosis: SSHDisconnectDiagnosis?
 
     let terminalView: HarmonyTerminalView
@@ -278,6 +272,7 @@ final class TerminalTabModel: Identifiable {
             )
             child.onMultilinePasteRequested = onMultilinePasteRequested
             child.onDisconnectedStateChanged = onDisconnectedStateChanged
+            child.onLogWriteError = onLogWriteError
             splitPane = child
             isSecondaryPaneFocused = true
             child.startIfNeeded(defaultKeepAlive: defaultKeepAlive, autoReconnectEnabled: autoReconnectEnabled)
@@ -285,7 +280,10 @@ final class TerminalTabModel: Identifiable {
     }
 
     func closeSplitPane() {
-        splitPane?.terminateProcess()
+        if let child = splitPane {
+            onSplitPaneClosed?(child)
+            child.terminateProcess()
+        }
         splitPane = nil
         isSecondaryPaneFocused = false
         splitRatio = 0.5
@@ -317,8 +315,15 @@ final class TerminalTabModel: Identifiable {
             sessionAddress: session.displayAddress,
             stripANSI: true
         )
+        writer.onWriteError = { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, self.isLogging else { return }
+                self.stopSessionLog()
+                self.onLogWriteError?("会话日志写入失败，已自动停止录制：\(error.localizedDescription)")
+            }
+        }
         let staging = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ht-log-\(id.uuidString)", isDirectory: true)
+            .appendingPathComponent("ht-log-\(getpid())-\(id.uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
         let flusher = SessionLogFlusher(staging: staging, writer: writer)
@@ -711,7 +716,7 @@ final class TerminalTabModel: Identifiable {
         connectionState = .connecting
         lastInputAt = Date()
         if let snapshot = terminalView.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) {
-            outputBaselineAbsoluteRow = snapshot.rows.last(where: { !$0.text.isEmpty })?.absoluteRow ?? -1
+            outputBaselineAbsoluteRow = snapshot.cursorRow - 1
         } else {
             outputBaselineAbsoluteRow = -1
         }
@@ -809,58 +814,23 @@ final class TerminalTabModel: Identifiable {
         connectionVerificationTask = nil
     }
 
-    /// 仅截取本次进程启动基线行（`outputBaselineAbsoluteRow`）之后的新输出，避免上一轮正常会话中的普通 stderr 文本误判本次断开原因（R9）。
+    /// 仅截取本次进程启动基线行（`outputBaselineAbsoluteRow`）之后的新输出，并按 `isWrapped` 拼接软换行，避免窄分屏截断路径（R9/V11）。
     private func visibleTerminalOutputTail(maxLines: Int = 24) -> String {
         guard let snapshot = terminalView.terminalContentSnapshot(region: .history(maximumScrollbackRows: 30)) else {
             return ""
         }
-        let nonEmptyLines = snapshot.rows
+        let fragments = snapshot.rows
             .filter { $0.absoluteRow > outputBaselineAbsoluteRow }
-            .map(\.text)
+            .map { row in
+                SSHHostKeyOutputParser.RowFragment(
+                    text: row.text,
+                    isWrapped: row.isWrapped,
+                    endsWithTrailingSpace: row.cells.last?.text == " "
+                )
+            }
+        let nonEmptyLines = SSHHostKeyOutputParser.joinWrappedRows(fragments)
             .filter { !$0.isEmpty }
         return nonEmptyLines.suffix(maxLines).joined(separator: "\n")
-    }
-
-    private static func parseOffendingKnownHostsPath(from output: String) -> String? {
-        for rawLine in output.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lower = line.lowercased()
-            guard lower.contains("offending "), let keyInRange = lower.range(of: " key in ") else {
-                continue
-            }
-            let suffixStart = line.index(line.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: keyInRange.upperBound))
-            var pathPart = String(line[suffixStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let colonIdx = pathPart.lastIndex(of: ":") {
-                let lineNum = pathPart[pathPart.index(after: colonIdx)...]
-                if !lineNum.isEmpty && lineNum.allSatisfy(\.isNumber) {
-                    pathPart = String(pathPart[..<colonIdx])
-                }
-            }
-            if !pathPart.isEmpty {
-                return pathPart
-            }
-        }
-        return nil
-    }
-
-    private static func parseChangedHostFromOutput(_ output: String) -> String? {
-        for rawLine in output.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lower = line.lowercased()
-            guard let startRange = lower.range(of: "host key for "),
-                  let endRange = lower.range(of: " has changed", range: startRange.upperBound ..< lower.endIndex) else {
-                continue
-            }
-            let startOffset = lower.distance(from: lower.startIndex, to: startRange.upperBound)
-            let endOffset = lower.distance(from: lower.startIndex, to: endRange.lowerBound)
-            let sIdx = line.index(line.startIndex, offsetBy: startOffset)
-            let eIdx = line.index(line.startIndex, offsetBy: endOffset)
-            let extracted = String(line[sIdx ..< eIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !extracted.isEmpty {
-                return extracted
-            }
-        }
-        return nil
     }
 
     private func diagnoseRecentSSHOutput() -> SSHDisconnectDiagnosis? {
@@ -874,21 +844,14 @@ final class TerminalTabModel: Identifiable {
         let isConfirmedHostKeyChange = lower.contains("remote host identification has changed")
             || (lower.contains("offending ") && lower.contains(" key in "))
         if isConfirmedHostKeyChange {
-            let knownHostsPath = Self.parseOffendingKnownHostsPath(from: tail)
-            let fallbackHost = session.resolvedHostName?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .nilIfEmpty
-                ?? session.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawHost = Self.parseChangedHostFromOutput(tail) ?? fallbackHost
-            let keygenTarget: String? = {
-                guard !rawHost.isEmpty else { return nil }
-                if rawHost.hasPrefix("[") && rawHost.contains("]:") {
-                    return rawHost
-                }
-                let unwrapped = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[] \t\r\n"))
-                guard !unwrapped.isEmpty else { return nil }
-                return session.port == 22 ? unwrapped : "[\(unwrapped)]:\(session.port)"
-            }()
+            let knownHostsPath = SSHHostKeyOutputParser.parseOffendingKnownHostsPath(from: tail)
+            let keygenTarget = SSHHostKeyOutputParser.resolveRemovalTarget(
+                output: tail,
+                sessionHost: session.host,
+                resolvedHostName: session.resolvedHostName,
+                sessionPort: session.port,
+                proxyJump: session.proxyJump
+            )
             return SSHDisconnectDiagnosis(
                 summary: "服务器主机指纹已变更",
                 suggestion: "请确认服务器是否重装系统、更换 IP 或有意更新密钥，核实安全后可点击「移除旧指纹并重试」",
@@ -1048,6 +1011,10 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
     }
 
     private func handleNormalProcessTermination(exitCode: Int32?) {
+        if let token = askpassTicketToken {
+            askpassTicketRevoker?(token)
+            askpassTicketToken = nil
+        }
         let diagnosis = diagnoseRecentSSHOutput()
         lastDisconnectDiagnosis = diagnosis
         let fatalReason = (diagnosis?.isFatalNoAutoReconnect == true) ? diagnosis?.combinedMessage : nil
@@ -1123,6 +1090,16 @@ extension TerminalTabModel: LocalProcessTerminalViewDelegate {
     }
 
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {
+        pendingManualRelaunch = nil
+        isRestartingProcess = false
+        terminationEscalationTask?.cancel()
+        terminationEscalationTask = nil
+        connectionVerificationTask?.cancel()
+        connectionVerificationTask = nil
+        if let token = askpassTicketToken {
+            askpassTicketRevoker?(token)
+            askpassTicketToken = nil
+        }
         connectionState = .disconnected(exitCode: -1, message: error.localizedDescription)
     }
 }

@@ -78,7 +78,7 @@ xcodebuild -project HarmonyTerm.xcodeproj -scheme HarmonyTerm -configuration Rel
 | --- | --- |
 | `⌘T` | 新建本地终端标签 |
 | `⌘N` | 新建 SSH / 本地会话 |
-| `⌘⇧N` | 新建主窗口 |
+| `⌘⇧N` | 显示主窗口 |
 | `⌘I` | 导入 WindTerm / `~/.ssh/config` 会话 |
 | `⌘K` | 打开命令面板 |
 | `⌃⌘S` | 显示 / 隐藏左侧会话侧边栏 |

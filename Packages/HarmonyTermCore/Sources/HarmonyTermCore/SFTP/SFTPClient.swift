@@ -61,6 +61,7 @@ public final class SFTPClient: @unchecked Sendable {
     private var connecting = false
     private var connected = false
     private var closed = false
+    private var connectionGeneration: UInt64 = 0
     private var serverExtensions: [String: String] = [:]
 
     public init(configuration: SFTPLaunchConfiguration) {
@@ -86,18 +87,21 @@ public final class SFTPClient: @unchecked Sendable {
     }
 
     public func connect() async throws {
-        let currentConfig: SFTPLaunchConfiguration = try stateLock.withLock {
+        let (currentConfig, myGeneration): (SFTPLaunchConfiguration, UInt64) = try stateLock.withLock {
             if connected || connecting {
                 throw SFTPError.alreadyConnected
             }
             connecting = true
-            return configuration
+            connectionGeneration &+= 1
+            return (configuration, connectionGeneration)
         }
         var didCompleteConnect = false
         defer {
             if !didCompleteConnect {
                 stateLock.withLock {
-                    connecting = false
+                    if connectionGeneration == myGeneration {
+                        connecting = false
+                    }
                 }
             }
         }
@@ -133,7 +137,10 @@ public final class SFTPClient: @unchecked Sendable {
         let stderrRead = stderrPipe.fileHandleForReading
         _ = Darwin.fcntl(stdinWrite.fileDescriptor, F_SETNOSIGPIPE, 1)
 
-        stateLock.withLock {
+        let installed: Bool = stateLock.withLock {
+            guard connectionGeneration == myGeneration, connecting else {
+                return false
+            }
             self.process = proc
             self.stdinWriteHandle = stdinWrite
             self.stdoutReadHandle = stdoutRead
@@ -142,6 +149,16 @@ public final class SFTPClient: @unchecked Sendable {
             self.closed = false
             self.connected = false
             self.serverExtensions = [:]
+            return true
+        }
+        if !installed {
+            try? stdinWrite.close()
+            try? stdoutRead.close()
+            try? stderrRead.close()
+            if proc.isRunning {
+                proc.terminate()
+            }
+            throw SFTPError.connectionClosed("")
         }
 
         stderrRead.readabilityHandler = { [weak self] handle in
@@ -150,10 +167,10 @@ public final class SFTPClient: @unchecked Sendable {
                 handle.readabilityHandler = nil
                 return
             }
-            self?.appendStderr(chunk)
+            self?.appendStderr(chunk, expectedGeneration: myGeneration)
         }
 
-        startReadLoop(stdoutRead: stdoutRead)
+        startReadLoop(stdoutRead: stdoutRead, generation: myGeneration)
 
         var initPayload = SFTPBufferWriter(capacity: 4)
         initPayload.writeUInt32(3)
@@ -163,7 +180,7 @@ public final class SFTPClient: @unchecked Sendable {
         do {
             versionPacket = try await withCheckedThrowingContinuation { continuation in
                 let shouldWrite: Bool = stateLock.withLock {
-                    if closed {
+                    if closed || connectionGeneration != myGeneration {
                         return false
                     }
                     initContinuation = continuation
@@ -174,16 +191,16 @@ public final class SFTPClient: @unchecked Sendable {
                     return
                 }
                 writeFrame(initFrame, via: stdinWrite, onFailure: { [weak self] error in
-                    self?.failAllPending(with: error)
+                    self?.failAllPending(with: error, expectedGeneration: myGeneration)
                 })
             }
         } catch {
-            await close()
+            terminateImmediately(expectedGeneration: myGeneration)
             throw error
         }
 
         guard versionPacket.typeRaw == SFTPPacketType.version.rawValue else {
-            await close()
+            terminateImmediately(expectedGeneration: myGeneration)
             throw SFTPError.protocolViolation("Expected SSH_FXP_VERSION, got packet type \(versionPacket.typeRaw)")
         }
 
@@ -203,14 +220,21 @@ public final class SFTPClient: @unchecked Sendable {
             }
             parsedExtensions = extMap
         } catch {
-            await close()
+            terminateImmediately(expectedGeneration: myGeneration)
             throw error
         }
 
-        stateLock.withLock {
+        let finalized: Bool = stateLock.withLock {
+            guard connectionGeneration == myGeneration, !closed else {
+                return false
+            }
             self.serverExtensions = parsedExtensions
             self.connected = true
             self.connecting = false
+            return true
+        }
+        guard finalized else {
+            throw SFTPError.connectionClosed(stderrText())
         }
         didCompleteConnect = true
     }
@@ -597,6 +621,9 @@ public final class SFTPClient: @unchecked Sendable {
         let existingLStat = try? await lstat(normalized)
 
         if existingLStat?.isSymlink == true {
+            // V10: 先无截断探测写权限，避免目标不可写时留下孤儿 .bak 文件。
+            let probeHandle = try await openFile(normalized, flags: [.write])
+            try? await closeHandle(probeHandle)
             let targetStat = try? await stat(normalized)
             let targetMode = (permissions ?? targetStat?.unixMode).map { $0 & 0o7777 }
             if let backup = fallbackBackupData, !backup.isEmpty {
@@ -604,6 +631,12 @@ public final class SFTPClient: @unchecked Sendable {
             }
             try await writeInPlace(data: data, to: normalized, permissions: targetMode)
             return
+        }
+
+        if existingLStat != nil {
+            // V10: 已存在的目标先无截断探测 O_WRONLY 可写性：防止同属主 0444 只读文件被 rename 静默绕过，也防止跨属主不可写回退时遗留孤儿 .bak。
+            let probeHandle = try await openFile(normalized, flags: [.write])
+            try? await closeHandle(probeHandle)
         }
 
         let effectiveMode = (permissions ?? existingLStat?.unixMode).map { $0 & 0o7777 }
@@ -1300,7 +1333,7 @@ public final class SFTPClient: @unchecked Sendable {
         }
     }
 
-    private func startReadLoop(stdoutRead: FileHandle) {
+    private func startReadLoop(stdoutRead: FileHandle, generation: UInt64) {
         readQueue.async { [weak self] in
             defer {
                 try? stdoutRead.close()
@@ -1308,26 +1341,26 @@ public final class SFTPClient: @unchecked Sendable {
             let fd = stdoutRead.fileDescriptor
             while let self {
                 guard let lengthBytes = self.readExact(fd: fd, count: 4) else {
-                    self.failAllPending(with: SFTPError.connectionClosed(self.stderrText()))
+                    self.failAllPending(with: SFTPError.connectionClosed(self.stderrText()), expectedGeneration: generation)
                     return
                 }
                 var lengthReader = SFTPBufferReader(data: lengthBytes)
                 guard let packetLength = try? lengthReader.readUInt32(),
                       packetLength >= 1,
                       packetLength <= 16 * 1024 * 1024 else {
-                    self.failAllPending(with: SFTPError.protocolViolation("Invalid packet length"))
+                    self.failAllPending(with: SFTPError.protocolViolation("Invalid packet length"), expectedGeneration: generation)
                     return
                 }
 
                 guard let body = self.readExact(fd: fd, count: Int(packetLength)) else {
-                    self.failAllPending(with: SFTPError.connectionClosed(self.stderrText()))
+                    self.failAllPending(with: SFTPError.connectionClosed(self.stderrText()), expectedGeneration: generation)
                     return
                 }
 
                 let typeRaw = body[body.startIndex]
                 let payload = Data(body.dropFirst())
                 let packet = SFTPRawPacket(typeRaw: typeRaw, payload: payload)
-                self.dispatchPacket(packet)
+                self.dispatchPacket(packet, expectedGeneration: generation)
             }
         }
     }
@@ -1354,9 +1387,10 @@ public final class SFTPClient: @unchecked Sendable {
         return ok ? data : nil
     }
 
-    private func dispatchPacket(_ packet: SFTPRawPacket) {
+    private func dispatchPacket(_ packet: SFTPRawPacket, expectedGeneration: UInt64) {
         if packet.typeRaw == SFTPPacketType.version.rawValue {
             let continuation: CheckedContinuation<SFTPRawPacket, Error>? = stateLock.withLock {
+                guard connectionGeneration == expectedGeneration else { return nil }
                 let cont = initContinuation
                 initContinuation = nil
                 return cont
@@ -1371,7 +1405,8 @@ public final class SFTPClient: @unchecked Sendable {
         }
 
         let continuation: CheckedContinuation<SFTPRawPacket, Error>? = stateLock.withLock {
-            pendingRequests.removeValue(forKey: reqID)
+            guard connectionGeneration == expectedGeneration else { return nil }
+            return pendingRequests.removeValue(forKey: reqID)
         }
         continuation?.resume(returning: packet)
     }
@@ -1383,8 +1418,11 @@ public final class SFTPClient: @unchecked Sendable {
         continuation?.resume(throwing: error)
     }
 
-    private func failAllPending(with error: Error) {
+    private func failAllPending(with error: Error, expectedGeneration: UInt64? = nil) {
         let (initCont, pending) = stateLock.withLock { () -> (CheckedContinuation<SFTPRawPacket, Error>?, [CheckedContinuation<SFTPRawPacket, Error>]) in
+            if let expectedGeneration, expectedGeneration != connectionGeneration {
+                return (nil, [])
+            }
             let ic = initContinuation
             initContinuation = nil
             let vals = Array(pendingRequests.values)
@@ -1398,8 +1436,9 @@ public final class SFTPClient: @unchecked Sendable {
         }
     }
 
-    private func appendStderr(_ chunk: Data) {
+    private func appendStderr(_ chunk: Data, expectedGeneration: UInt64) {
         stateLock.withLock {
+            guard connectionGeneration == expectedGeneration else { return }
             stderrBuffer.append(chunk)
             if stderrBuffer.count > 8192 {
                 stderrBuffer.removeFirst(stderrBuffer.count - 8192)
@@ -1413,8 +1452,12 @@ public final class SFTPClient: @unchecked Sendable {
         }
     }
 
-    private func terminateImmediately() {
-        let resources = stateLock.withLock { () -> (Process?, FileHandle?, FileHandle?, FileHandle?, CheckedContinuation<SFTPRawPacket, Error>?, [CheckedContinuation<SFTPRawPacket, Error>]) in
+    private func terminateImmediately(expectedGeneration: UInt64? = nil) {
+        let resources = stateLock.withLock { () -> (Bool, Process?, FileHandle?, FileHandle?, FileHandle?, CheckedContinuation<SFTPRawPacket, Error>?, [CheckedContinuation<SFTPRawPacket, Error>]) in
+            if let expectedGeneration, expectedGeneration != connectionGeneration {
+                return (false, nil, nil, nil, nil, nil, [])
+            }
+            connectionGeneration &+= 1
             let proc = process
             let inH = stdinWriteHandle
             let outH = stdoutReadHandle
@@ -1431,17 +1474,18 @@ public final class SFTPClient: @unchecked Sendable {
             connecting = false
             connected = false
             closed = true
-            return (proc, inH, outH, errH, ic, pending)
+            return (true, proc, inH, outH, errH, ic, pending)
         }
+        guard resources.0 else { return }
 
-        resources.3?.readabilityHandler = nil
+        resources.4?.readabilityHandler = nil
         // 将 stdinWriteHandle 关闭串行派发到 writeQueue，彻底消除与 writeFrame 并发 close/write 的 FD 复用竞态（D7）。
-        if let inH = resources.1 {
+        if let inH = resources.2 {
             writeQueue.async {
                 try? inH.close()
             }
         }
-        if let proc = resources.0, proc.isRunning {
+        if let proc = resources.1, proc.isRunning {
             proc.terminate()
             let pid = proc.processIdentifier
             if pid > 0 {
@@ -1452,12 +1496,12 @@ public final class SFTPClient: @unchecked Sendable {
                 }
             }
         }
-        // stdoutRead (resources.2) is owned and closed by startReadLoop's defer once EOF/exit occurs.
-        try? resources.3?.close()
+        // stdoutRead (resources.3) is owned and closed by startReadLoop's defer once EOF/exit occurs.
+        try? resources.4?.close()
 
         let err = SFTPError.connectionClosed("")
-        resources.4?.resume(throwing: err)
-        for cont in resources.5 {
+        resources.5?.resume(throwing: err)
+        for cont in resources.6 {
             cont.resume(throwing: err)
         }
     }

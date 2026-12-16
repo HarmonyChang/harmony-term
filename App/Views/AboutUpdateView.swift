@@ -5,11 +5,11 @@ import SwiftUI
 @MainActor
 enum AppVersionInfo {
     static var shortVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.5"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.0"
     }
 
     static var buildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "6"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "7"
     }
 
     static var displayVersion: String {

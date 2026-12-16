@@ -127,13 +127,19 @@ final class EditorTabModel: Identifiable {
         saveFailedNeedsReconnect = false
         defer { isSaving = false }
 
+        // V12: 异步写盘前捕获不可变快照，确保保存期间用户继续输入的新修改不会被误标为已保存。
+        let savingText = text
+        let savingEncoding = encoding
+        let savingHasBOM = hasBOM
+        let savingLineEnding = lineEnding
+
         let payload: Data
         do {
             payload = try RemoteTextCodec.encode(
-                text,
-                encoding: encoding,
-                hasBOM: hasBOM,
-                lineEnding: lineEnding
+                savingText,
+                encoding: savingEncoding,
+                hasBOM: savingHasBOM,
+                lineEnding: savingLineEnding
             )
         } catch {
             errorMessage = error.localizedDescription
@@ -147,9 +153,8 @@ final class EditorTabModel: Identifiable {
                     let latestData = try await fileManager.readRemoteFileForEditor(path: remotePath).data
                     let latestText = (try? RemoteTextCodec.decode(latestData).text)
                         ?? String(decoding: latestData, as: UTF8.self)
-                    let localSnapshot = text
                     let diffLines = await Task.detached(priority: .userInitiated) {
-                        TextLineDiff.compute(remoteText: latestText, localText: localSnapshot)
+                        TextLineDiff.compute(remoteText: latestText, localText: savingText)
                     }.value
                     conflictState = EditorConflictState(
                         remoteAttributes: latestAttrs,
@@ -183,10 +188,10 @@ final class EditorTabModel: Identifiable {
             let updatedAttrs = try? await fileManager.statRemoteFile(path: remotePath)
 
             originalRawData = payload
-            savedTextSnapshot = text
-            savedEncodingSnapshot = encoding
-            savedHasBOMSnapshot = hasBOM
-            savedLineEndingSnapshot = lineEnding
+            savedTextSnapshot = savingText
+            savedEncodingSnapshot = savingEncoding
+            savedHasBOMSnapshot = savingHasBOM
+            savedLineEndingSnapshot = savingLineEnding
             if let updatedAttrs {
                 baselineAttributes = updatedAttrs
             }

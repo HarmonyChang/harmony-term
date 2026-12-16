@@ -116,6 +116,7 @@ struct EditorDiffSheetView: View {
         case .unchanged: return " "
         case .removed: return "−"
         case .inserted: return "+"
+        case .notice: return "…"
         }
     }
 
@@ -124,6 +125,7 @@ struct EditorDiffSheetView: View {
         case .unchanged: return p.muted.swiftUIColor
         case .removed: return p.error.swiftUIColor
         case .inserted: return p.success.swiftUIColor
+        case .notice: return p.warning.swiftUIColor
         }
     }
 
@@ -132,6 +134,7 @@ struct EditorDiffSheetView: View {
         case .unchanged: return p.termfg.swiftUIColor
         case .removed: return p.error.swiftUIColor
         case .inserted: return p.success.swiftUIColor
+        case .notice: return p.muted.swiftUIColor
         }
     }
 
@@ -140,6 +143,7 @@ struct EditorDiffSheetView: View {
         case .unchanged: return Color.clear
         case .removed: return p.error.swiftUIColor.opacity(0.14)
         case .inserted: return p.success.swiftUIColor.opacity(0.14)
+        case .notice: return p.elev.swiftUIColor.opacity(0.65)
         }
     }
 }

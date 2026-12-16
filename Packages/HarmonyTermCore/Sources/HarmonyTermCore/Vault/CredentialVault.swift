@@ -338,8 +338,15 @@ public final class CredentialVault: @unchecked Sendable {
             throw VaultError.emptyPassword
         }
         return try lockObject.withLock {
-            let passwordBytes = Array(password.utf8)
-            let dekBytes = try generateRandomDEKBytes()
+            var passwordBytes = Array(password.utf8)
+            var dekBytes = try generateRandomDEKBytes()
+            var transferredOwnership = false
+            defer {
+                if !transferredOwnership {
+                    zeroizeBytes(&passwordBytes)
+                    zeroizeBytes(&dekBytes)
+                }
+            }
             let formattedRecoveryKey = try RecoveryKeyCodec.generate()
             let normalizedRecoveryKey = RecoveryKeyCodec.normalize(formattedRecoveryKey)
             var recoveryInputBytes = Array(normalizedRecoveryKey.utf8)
@@ -362,6 +369,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = passwordBytes
             cachedDEKBytes = dekBytes
+            transferredOwnership = true
             cachedMasterSlot = masterSlot
             cachedRecoverySlot = recoverySlot
             cachedCredentials = emptyMap
@@ -379,10 +387,17 @@ public final class CredentialVault: @unchecked Sendable {
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
                 throw VaultError.notInitialized
             }
-            let passwordBytes = Array(masterPassword.utf8)
+            var passwordBytes = Array(masterPassword.utf8)
+            var transferredOwnership = false
+            defer {
+                if !transferredOwnership {
+                    zeroizeBytes(&passwordBytes)
+                }
+            }
             let state = try readVault(from: fileURL, passwordBytes: passwordBytes)
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = passwordBytes
+            transferredOwnership = true
             cachedDEKBytes = state.dekBytes
             cachedMasterSlot = state.masterSlot
             cachedRecoverySlot = state.recoverySlot
@@ -461,15 +476,26 @@ public final class CredentialVault: @unchecked Sendable {
             }
             var currentBytes = Array(current.utf8)
             defer { zeroizeBytes(&currentBytes) }
-            let state = try readVault(from: fileURL, passwordBytes: currentBytes)
+            var state = try readVault(from: fileURL, passwordBytes: currentBytes)
             // 无恢复密钥槽位时顺带轮换全新 DEK；存在恢复密钥槽位时保留原 DEK 以保持已打印的恢复密钥持续有效。
-            let dekBytes: [UInt8]
+            var dekBytes: [UInt8]
             if state.recoverySlot == nil {
+                if state.dekBytes != nil {
+                    zeroizeBytes(&state.dekBytes!)
+                    state.dekBytes = nil
+                }
                 dekBytes = try generateRandomDEKBytes()
             } else {
                 dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
             }
-            let newBytes = Array(new.utf8)
+            var newBytes = Array(new.utf8)
+            var transferredOwnership = false
+            defer {
+                if !transferredOwnership {
+                    zeroizeBytes(&newBytes)
+                    zeroizeBytes(&dekBytes)
+                }
+            }
             let newMasterSlot = try writeLockedVaultV2(
                 credentials: state.credentials,
                 passwordBytes: newBytes,
@@ -480,6 +506,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = newBytes
             cachedDEKBytes = dekBytes
+            transferredOwnership = true
             cachedMasterSlot = newMasterSlot
             cachedRecoverySlot = state.recoverySlot
             cachedCredentials = state.credentials
@@ -496,9 +523,17 @@ public final class CredentialVault: @unchecked Sendable {
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
                 throw VaultError.notInitialized
             }
-            let currentBytes = Array(currentMasterPassword.utf8)
+            var currentBytes = Array(currentMasterPassword.utf8)
+            var dekBytes: [UInt8] = []
+            var transferredOwnership = false
+            defer {
+                if !transferredOwnership {
+                    zeroizeBytes(&currentBytes)
+                    zeroizeBytes(&dekBytes)
+                }
+            }
             let state = try readVault(from: fileURL, passwordBytes: currentBytes)
-            let dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
+            dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
 
             let formattedRecoveryKey = try RecoveryKeyCodec.generate()
             let normalizedRecoveryKey = RecoveryKeyCodec.normalize(formattedRecoveryKey)
@@ -521,6 +556,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = currentBytes
             cachedDEKBytes = dekBytes
+            transferredOwnership = true
             cachedMasterSlot = masterSlot
             cachedRecoverySlot = newRecoverySlot
             cachedCredentials = state.credentials
@@ -579,7 +615,15 @@ public final class CredentialVault: @unchecked Sendable {
                 dekBytes: oldDEKBytes
             )
 
-            let newDEKBytes = try generateRandomDEKBytes()
+            var newDEKBytes = try generateRandomDEKBytes()
+            var newPasswordBytes = Array(newMasterPassword.utf8)
+            var transferredOwnership = false
+            defer {
+                if !transferredOwnership {
+                    zeroizeBytes(&newDEKBytes)
+                    zeroizeBytes(&newPasswordBytes)
+                }
+            }
             let newFormattedRecovery = try RecoveryKeyCodec.generate()
             let newNormalizedRecovery = RecoveryKeyCodec.normalize(newFormattedRecovery)
             var newRecoveryInputBytes = Array(newNormalizedRecovery.utf8)
@@ -591,7 +635,6 @@ public final class CredentialVault: @unchecked Sendable {
                 slotKind: "recovery",
                 iterations: iterations
             )
-            let newPasswordBytes = Array(newMasterPassword.utf8)
             let newMasterSlot = try writeLockedVaultV2(
                 credentials: credentials,
                 passwordBytes: newPasswordBytes,
@@ -603,6 +646,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = newPasswordBytes
             cachedDEKBytes = newDEKBytes
+            transferredOwnership = true
             cachedMasterSlot = newMasterSlot
             cachedRecoverySlot = newRecoverySlot
             cachedCredentials = credentials
@@ -672,9 +716,17 @@ public final class CredentialVault: @unchecked Sendable {
             throw VaultError.emptyPassword
         }
         try lockObject.withLock {
-            let passwordBytes = Array(masterPassword.utf8)
+            var passwordBytes = Array(masterPassword.utf8)
+            var dekBytes: [UInt8] = []
+            var transferredOwnership = false
+            defer {
+                if !transferredOwnership {
+                    zeroizeBytes(&passwordBytes)
+                    zeroizeBytes(&dekBytes)
+                }
+            }
             let state = try readVault(from: backupURL, passwordBytes: passwordBytes)
-            let dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
+            dekBytes = try state.dekBytes ?? generateRandomDEKBytes()
 
             if FileManager.default.fileExists(atPath: fileURL.path),
                backupURL.standardizedFileURL != fileURL.standardizedFileURL {
@@ -691,6 +743,7 @@ public final class CredentialVault: @unchecked Sendable {
             zeroizeSensitiveBuffersLocked()
             masterPasswordBytes = passwordBytes
             cachedDEKBytes = dekBytes
+            transferredOwnership = true
             cachedMasterSlot = restoredMasterSlot
             cachedRecoverySlot = state.recoverySlot
             cachedCredentials = state.credentials
@@ -839,6 +892,14 @@ public final class CredentialVault: @unchecked Sendable {
         }
     }
 
+    private func zeroizeData(_ data: inout Data) {
+        data.withUnsafeMutableBytes { ptr in
+            if let base = ptr.baseAddress, ptr.count > 0 {
+                memset_s(base, ptr.count, 0, ptr.count)
+            }
+        }
+    }
+
     private func generateRandomDEKBytes() throws -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
@@ -871,7 +932,9 @@ public final class CredentialVault: @unchecked Sendable {
             throw VaultError.cryptoFailure
         }
         let aad = slotAAD(kind: slotKind, salt: salt, iterations: iterations)
-        let sealedBox = try AES.GCM.seal(Data(dekBytes), using: kek, nonce: nonce, authenticating: aad)
+        var dekData = Data(dekBytes)
+        defer { zeroizeData(&dekData) }
+        let sealedBox = try AES.GCM.seal(dekData, using: kek, nonce: nonce, authenticating: aad)
         var combined = Data(capacity: sealedBox.ciphertext.count + sealedBox.tag.count)
         combined.append(sealedBox.ciphertext)
         combined.append(sealedBox.tag)
@@ -907,7 +970,8 @@ public final class CredentialVault: @unchecked Sendable {
         let kek = try deriveKey(passwordBytes: keyInputBytes, salt: slot.salt, iterations: slot.iterations)
         let aad = slotAAD(kind: slotKind, salt: slot.salt, iterations: slot.iterations)
         do {
-            let plainDEK = try AES.GCM.open(sealedBox, using: kek, authenticating: aad)
+            var plainDEK = try AES.GCM.open(sealedBox, using: kek, authenticating: aad)
+            defer { zeroizeData(&plainDEK) }
             guard plainDEK.count == 32 else {
                 throw VaultError.corruptedFile
             }
@@ -1021,7 +1085,7 @@ public final class CredentialVault: @unchecked Sendable {
             throw VaultError.corruptedFile
         }
 
-        let plaintext: Data
+        var plaintext: Data
         do {
             plaintext = try AES.GCM.open(sealedBox, using: key, authenticating: headerData)
         } catch CryptoKitError.authenticationFailure {
@@ -1029,6 +1093,7 @@ public final class CredentialVault: @unchecked Sendable {
         } catch {
             throw VaultError.corruptedFile
         }
+        defer { zeroizeData(&plaintext) }
 
         do {
             let decoder = JSONDecoder()
@@ -1143,6 +1208,7 @@ public final class CredentialVault: @unchecked Sendable {
 
     private func deriveKey(passwordBytes: [UInt8], salt: Data, iterations: UInt32) throws -> SymmetricKey {
         var derived = [UInt8](repeating: 0, count: 32)
+        defer { zeroizeBytes(&derived) }
         let status: Int32 = salt.withUnsafeBytes { saltPtr in
             passwordBytes.withUnsafeBytes { pwdPtr in
                 let pwdBase = pwdPtr.bindMemory(to: Int8.self).baseAddress
@@ -1163,13 +1229,7 @@ public final class CredentialVault: @unchecked Sendable {
         guard status == kCCSuccess else {
             throw VaultError.cryptoFailure
         }
-        let key = SymmetricKey(data: derived)
-        derived.withUnsafeMutableBytes { ptr in
-            if let base = ptr.baseAddress, ptr.count > 0 {
-                memset_s(base, ptr.count, 0, ptr.count)
-            }
-        }
-        return key
+        return SymmetricKey(data: derived)
     }
 
     private static func parseV2File(from data: Data) throws -> VaultV2File? {

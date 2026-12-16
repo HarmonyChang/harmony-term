@@ -66,7 +66,7 @@ harmony-term/
 | 会话配置 | `~/Library/Application Support/HarmonyTerm/sessions.json` | 主机、端口、用户、分组、私钥路径、保活参数；不含任何密钥 |
 | 凭据保险库 | `~/Library/Application Support/HarmonyTerm/vault.bin` | 密码与私钥口令，主密码加密 |
 | 偏好设置 | `UserDefaults` | 主题、字体、默认保活参数等非敏感项 |
-| 连接控制 socket | 暂定 `~/.harmony-term/cm/%C`（目录权限 0700） | 控制 Unix socket 路径不超过 104 字节 |
+| 连接控制 socket | `confstr(_CS_DARWIN_USER_TEMP_DIR)` 下私有目录（权限 `0700`） | 路径严格控制在 86 字节以内，隔离用户私有空间并校验非软链 |
 | 主机指纹 | `~/.ssh/known_hosts` | 由 OpenSSH 维护 |
 
 ### 连接模型
@@ -101,7 +101,7 @@ harmony-term/
 
 ### M1b 完整终端体验与主题图标
 
-- 其余 3 套主题（星夜紫、琥珀、石墨）深浅色实时切换。
+- 其余 3 套经典主题（星夜紫、琥珀、石墨）深浅色实时切换（后续已扩展新增 One / Nord / Catppuccin / Gruvbox 共 8 套主题）。
 - 导入 WindTerm `user.sessions`（缺用户名补全提示并标“待补全”、映射 `ssh.verifyServerFingerprint` 至主机指纹策略、默认不勾选内置本地 Shell 会话、保留 `keepAlive` 与未分组）与 `~/.ssh/config`。
 - 保活与自动重连：`ServerAlive` 参数、`ControlPersist`、断线检测与自动重连、监听 `NWPathMonitor` 与系统唤醒、有活动会话时禁止 App Nap、可选“防闲置”。
 - `⌘K` 命令面板、设置窗口（外观、软件与终端 / 编辑器字体自定义、保活默认值）。
@@ -112,7 +112,7 @@ harmony-term/
 ### M2 凭据保险库 + 自动登录
 
 - 保险库：文件格式带版本号；PBKDF2-SHA256（600,000 次迭代，每次写入生成新随机 salt 与 nonce）派生密钥 + AES-GCM 加密。
-- 主密码：首次设置、解锁、修改；提供“重置保险库（清空已保存密码，保留会话配置）”以应对忘记主密码；锁屏界面。
+- 主密码：首次设置、解锁、修改；支持 HTV2 双层密钥封装与一次性恢复密钥无损重设主密码；“重置凭据保险库”收口至设置页危险操作区并要求强鉴权、断开活动连接且自动归档加密 `.bak` 备份（锁屏界面不提供重置入口）。
 - 锁屏策略：启动不锁屏（保险库初始锁定）；发起新的远程 SSH 连接时若未解锁则弹主密码解锁；无操作 5 分钟（默认，设置可调）、系统睡眠或屏幕锁定时自动锁定；锁定时仅遮挡界面，保持已有连接与传输不断。
 - askpass helper 与 App 内 Unix socket 服务（`getpeereid()` 同用户校验、短期随机 token）；按方案 A 区分 `SSH_ASKPASS_PROMPT`，实现主机指纹确认弹窗、已保存凭据自动填入、未保存 / 重试 / 2FA 原生输入窗与“首次登录询问保存”。
 
@@ -133,14 +133,14 @@ harmony-term/
 
 - 打开：大小上限 10 MB、二进制检测、编码识别（UTF-8、GBK / GB18030）、保留 BOM 与换行符。
 - 编辑：`NSTextView`、行号、等宽字体（默认 SF Mono，支持设置自定义）、`NSTextFinder` 查找替换、常见配置语言语法高亮（sh、yaml、json、ini / conf、nginx、xml、properties），配色随主题。
-- 保存：`⌘S` 写回；保存前比较远端 mtime 与 size，冲突时提示（查看差异 / 覆盖 / 重新加载），其中“查看差异”为基于 Swift `CollectionDifference` 的简洁只读逐行 diff 弹窗；原地写回保留属主、权限和符号链接；内存保留原文以防写回断网截断（写失败保持未保存状态并提示重连后重试，可选写前 `.bak` 备份开关）。
+- 保存：`⌘S` 写回；保存前比较远端 mtime 与 size，冲突时提示（查看差异 / 覆盖 / 重新加载），其中“查看差异”为基于 Swift `CollectionDifference` 的简洁只读逐行 diff 弹窗；常规文件采用同目录临时文件 + 权限还原 + `posix-rename` 原子覆盖，遇到符号链接、跨属主或无 `posix-rename` 服务端时先探测可写性再回退原地写回并保留权限与 `.bak` 备份；内存保留原文以防写回断网截断（写失败保持未保存状态并提示重连后重试，可选写前 `.bak` 备份开关）。
 - 标签状态：未保存标记、关闭前提示。
 
 **验收**：UTF-8、GBK、CRLF 文件修改后回写字节级正确；远端被改时提示冲突与 diff；写回失败保留未保存状态；属主与权限不变。
 
 ### M5 打磨
 
-- Touch ID 解锁（优先验证本地自建代码签名证书以解决 ad-hoc 签名下 `cdhash` 变化导致 Keychain `biometryCurrentSet` 报 `-34018` 的问题，不可行则降级为 `LAContext` 应用层校验或跳过）。
+- Touch ID 解锁（当前 ad-hoc 本地签名版本采用 `LAContext` 生物识别 + 纯内存随机密钥密封临时副本 `SealedSessionSecret`；冷启动仍需主密码，锁屏期间保险库原始密钥已从内存清零）。
 - 端口转发（`-L`、`-R`、`-D`）管理界面、会话表单支持 ProxyJump。
 - 分屏、会话日志、快捷命令。
 - 按实际使用问题清单优化界面细节。

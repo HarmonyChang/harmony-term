@@ -91,10 +91,10 @@ struct MainWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .disabled(appState.isScreenLocked)
-            .allowsHitTesting(!appState.isScreenLocked)
+            .disabled(appState.isInteractionBlocked)
+            .allowsHitTesting(!appState.isInteractionBlocked)
 
-            if appState.isPresentingCommandPalette && !appState.isScreenLocked {
+            if appState.isPresentingCommandPalette && !appState.isInteractionBlocked {
                 CommandPaletteView(appState: appState, themeManager: themeManager)
             }
 
@@ -157,7 +157,10 @@ struct MainWindowView: View {
             }
         }
         .onChange(of: appState.isScreenLocked) { _, locked in
-            if !locked {
+            if locked {
+                panePendingHostKeyRemoval = nil
+                isConfirmingStoreUnlock = false
+            } else {
                 appState.requestFocusActiveTerminal()
             }
         }
@@ -239,7 +242,7 @@ struct MainWindowView: View {
                 pending: pending,
                 themeManager: themeManager,
                 onConfirm: {
-                    appState.confirmPendingMultilinePaste()
+                    appState.confirmPendingMultilinePaste(pending)
                 },
                 onCancel: {
                     appState.cancelPendingMultilinePaste()
@@ -248,7 +251,10 @@ struct MainWindowView: View {
         }
         .alert(
             "确认解除配置写保护并重置损坏文件？",
-            isPresented: $isConfirmingStoreUnlock
+            isPresented: Binding(
+                get: { !appState.isScreenLocked && isConfirmingStoreUnlock },
+                set: { isConfirmingStoreUnlock = $0 }
+            )
         ) {
             Button("确认解除并恢复保存", role: .destructive) {
                 appState.unlockWriteLockedStoresAndResetCorrupted()
@@ -278,7 +284,7 @@ struct MainWindowView: View {
         .alert(
             "确认移除旧主机指纹并重试连接？",
             isPresented: Binding(
-                get: { panePendingHostKeyRemoval != nil },
+                get: { !appState.isScreenLocked && panePendingHostKeyRemoval != nil },
                 set: { if !$0 { panePendingHostKeyRemoval = nil } }
             ),
             presenting: panePendingHostKeyRemoval
@@ -663,7 +669,7 @@ struct MainWindowView: View {
     @ViewBuilder
     private func primaryStage(palette p: ThemePalette) -> some View {
         if let activeEditor = appState.activeEditorTab {
-            RemoteEditorView(tab: activeEditor, themeManager: themeManager)
+            RemoteEditorView(tab: activeEditor, themeManager: themeManager, isScreenLocked: appState.isScreenLocked)
                 .id(activeEditor.id)
         } else {
             terminalStage(palette: p)
@@ -676,6 +682,7 @@ struct MainWindowView: View {
             model: fileManager,
             themeManager: themeManager,
             dockEdge: $appState.filePanelDockEdge,
+            isScreenLocked: appState.isScreenLocked,
             onOpenFile: { entry in
                 appState.openRemoteFileInEditor(sessionID: fileManager.sessionID, remotePath: entry.path)
             },
@@ -755,7 +762,7 @@ struct MainWindowView: View {
                             showFocusRing: true,
                             allowCloseSplit: true,
                             onFocus: { activeTab.isSecondaryPaneFocused = true },
-                            onCloseSplit: { activeTab.closeSplitPane() },
+                            onCloseSplit: { appState.closeSplitPane(of: activeTab) },
                             palette: p
                         )
                         .frame(
@@ -994,10 +1001,11 @@ struct MainWindowView: View {
                     Spacer()
 
                     if let diagnosis, diagnosis.isHostKeyMismatch, diagnosis.hostKeyRemovalTarget != nil {
-                        Button("移除旧指纹并重试") {
+                        Button(pane.isRemovingHostKey ? "正在移除旧指纹..." : "移除旧指纹并重试") {
                             panePendingHostKeyRemoval = pane
                         }
                         .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .warning, compact: true))
+                        .disabled(pane.isRemovingHostKey)
                     }
 
                     Button("重新连接") {
@@ -1498,15 +1506,15 @@ private struct MultilinePasteConfirmSheet: View {
                 Spacer()
 
                 Button("取消") {
-                    dismiss()
                     onCancel()
+                    dismiss()
                 }
                 .pointingHandCursor()
                 .keyboardShortcut(.cancelAction)
 
                 Button("确认粘贴") {
-                    dismiss()
                     onConfirm()
+                    dismiss()
                 }
                 .buttonStyle(HTPrimaryButtonStyle(palette: p, role: .warning))
             }

@@ -49,13 +49,17 @@ final class ThemeManager {
         settingsStore.isWriteLocked
     }
 
-    func resetCorruptedSettingsAndUnlock() {
+    @discardableResult
+    func resetCorruptedSettingsAndUnlock() -> String? {
         settingsStore.resetCorruptedAndUnlock()
         settingsLoadWarning = nil
         do {
             try settingsStore.save(settings)
+            return nil
         } catch {
+            let message = "偏好设置：\(error.localizedDescription)"
             onSettingsSaveError?("重置并保存偏好设置失败：\(error.localizedDescription)")
+            return message
         }
     }
 

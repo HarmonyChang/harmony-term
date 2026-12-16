@@ -610,7 +610,12 @@ struct MasterPasswordSheetView: View {
         """
         let data = Data(content.utf8)
         do {
-            try SafeJSONBackup.writePrivateFileAtomically(data: data, to: url, excludeFromBackup: true)
+            try SafeJSONBackup.writePrivateFileAtomically(
+                data: data,
+                to: url,
+                excludeFromBackup: true,
+                restrictParentDirectory: false
+            )
             exportStatusMessage = "已安全导出到：\(url.lastPathComponent)（权限 0600，已排除 Time Machine）"
         } catch {
             errorMessage = "导出恢复密钥失败：\(error.localizedDescription)"

@@ -4,6 +4,7 @@ public enum DiffLineKind: String, Sendable, Equatable {
     case unchanged
     case removed
     case inserted
+    case notice
 }
 
 public struct DiffLine: Identifiable, Sendable, Equatable {
@@ -34,7 +35,7 @@ public struct DiffSummary: Sendable, Equatable {
 
 public enum TextLineDiff {
     /// 裁剪公共前后缀后，允许进入 Myers 精确 diff 的最大中间总行数（超出则降级为受限预览 diff，防止大文件 O(D²) OOM）。
-    public static let maxExactMiddleLines = 12_000
+    public static let maxExactMiddleLines = 4_000
     private static let truncatedPreviewLinesPerSide = 400
 
     public static func compute(remoteText: String, localText: String) -> [DiffLine] {
@@ -94,7 +95,7 @@ public enum TextLineDiff {
                 result.append(
                     DiffLine(
                         id: idCounter,
-                        kind: .removed,
+                        kind: .notice,
                         oldLineNumber: nil,
                         newLineNumber: nil,
                         text: "…（远端变更区域过大，已省略其余 \(midOldCount - shownOld) 行远端内容以避免卡顿）"
@@ -120,7 +121,7 @@ public enum TextLineDiff {
                 result.append(
                     DiffLine(
                         id: idCounter,
-                        kind: .inserted,
+                        kind: .notice,
                         oldLineNumber: nil,
                         newLineNumber: nil,
                         text: "…（本地变更区域过大，已省略其余 \(midNewCount - shownNew) 行本地内容以避免卡顿）"
@@ -223,6 +224,7 @@ public enum TextLineDiff {
             case .inserted: added += 1
             case .removed: removed += 1
             case .unchanged: unchanged += 1
+            case .notice: break
             }
         }
         return DiffSummary(addedCount: added, removedCount: removed, unchangedCount: unchanged)

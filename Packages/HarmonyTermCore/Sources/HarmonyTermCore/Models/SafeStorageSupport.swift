@@ -131,18 +131,27 @@ public enum SafeJSONBackup {
     }
 
     /// 以严格的 `0600` 权限创建同目录临时文件并原子重命名覆盖目标（避免 `0644 -> chmod 0600` 竞态窗口）。
+    /// - Parameter restrictParentDirectory: 写入应用私有目录时传 `true`（默认）将父目录收紧为 `0700`；写入用户自选导出目录时传 `false`，避免修改桌面/主目录等用户目录权限。
     public static func writePrivateFileAtomically(
         data: Data,
         to targetURL: URL,
-        excludeFromBackup shouldExclude: Bool = false
+        excludeFromBackup shouldExclude: Bool = false,
+        restrictParentDirectory: Bool = true
     ) throws {
         let dirURL = targetURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: dirURL,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dirURL.path)
+        if restrictParentDirectory {
+            try FileManager.default.createDirectory(
+                at: dirURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dirURL.path)
+        } else if !FileManager.default.fileExists(atPath: dirURL.path) {
+            try FileManager.default.createDirectory(
+                at: dirURL,
+                withIntermediateDirectories: true
+            )
+        }
 
         let suffix = String(UUID().uuidString.prefix(8)).lowercased()
         let tempURL = dirURL.appendingPathComponent(".\(targetURL.lastPathComponent).tmp-\(suffix)", isDirectory: false)

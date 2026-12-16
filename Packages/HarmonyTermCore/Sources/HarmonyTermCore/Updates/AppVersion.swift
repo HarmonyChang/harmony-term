@@ -76,17 +76,26 @@ public enum UpdateCheckResult: Equatable, Sendable {
 }
 
 public enum UpdateChecker {
-    /// 校验发布链接仅允许 HTTPS 且指向 github.com（若指定 repository，需归属同一仓库路径）。
+    /// 校验发布链接仅允许 HTTPS 且指向 github.com（若指定 repository，标准化路径后须严格归属同一仓库路径且不含 `..`）。
     public static func isTrustedReleaseURL(_ url: URL, repository: String? = nil) -> Bool {
         guard url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == "github.com" else {
+              url.host?.lowercased() == "github.com",
+              url.user == nil,
+              url.password == nil else {
+            return false
+        }
+        if let port = url.port, port != 443 {
             return false
         }
         if let repository {
             let trimmed = repository.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
+                let rawSegments = url.path.split(separator: "/")
+                guard !rawSegments.contains("..") else {
+                    return false
+                }
                 let expectedPrefix = "/\(trimmed.lowercased())/"
-                guard url.path.lowercased().hasPrefix(expectedPrefix) else {
+                guard url.standardized.path.lowercased().hasPrefix(expectedPrefix) else {
                     return false
                 }
             }

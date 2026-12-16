@@ -8,7 +8,7 @@ final class NetworkReachabilityMonitor {
     private var monitor: NWPathMonitor?
     private var isStarted = false
     private var lastSatisfied: Bool?
-    private var lastInterfaceSignature: Set<NWInterface.InterfaceType>?
+    private var lastNetworkSignature: String?
     private var wakeObserver: NSObjectProtocol?
 
     var onRestored: (() -> Void)?
@@ -20,16 +20,24 @@ final class NetworkReachabilityMonitor {
         let newMonitor = NWPathMonitor()
         newMonitor.pathUpdateHandler = { [weak self] path in
             let isSatisfied = (path.status == .satisfied)
-            let interfaces = Set(path.availableInterfaces.map(\.type))
+            let ifaceDesc = path.availableInterfaces
+                .map { "\($0.name):\($0.type)" }
+                .sorted()
+                .joined(separator: ",")
+            let gwDesc = path.gateways
+                .map(\.debugDescription)
+                .sorted()
+                .joined(separator: ",")
+            let signature = "\(ifaceDesc)|gw=\(gwDesc)|exp=\(path.isExpensive)|con=\(path.isConstrained)"
             Task { @MainActor [weak self] in
                 guard let self, self.isStarted else { return }
                 let previousSatisfied = self.lastSatisfied
-                let previousInterfaces = self.lastInterfaceSignature
+                let previousSignature = self.lastNetworkSignature
                 self.lastSatisfied = isSatisfied
-                self.lastInterfaceSignature = interfaces
+                self.lastNetworkSignature = signature
                 if isSatisfied {
                     let recoveredFromOffline = (previousSatisfied == false)
-                    let switchedNetwork = (previousSatisfied == true && previousInterfaces != nil && previousInterfaces != interfaces)
+                    let switchedNetwork = (previousSatisfied == true && previousSignature != nil && previousSignature != signature)
                     if recoveredFromOffline || switchedNetwork {
                         self.onRestored?()
                     }
@@ -58,7 +66,7 @@ final class NetworkReachabilityMonitor {
         monitor?.cancel()
         monitor = nil
         lastSatisfied = nil
-        lastInterfaceSignature = nil
+        lastNetworkSignature = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil

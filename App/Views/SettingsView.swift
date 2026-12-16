@@ -37,6 +37,7 @@ struct SettingsView: View {
                     }
             }
             .disabled(appState.isScreenLocked)
+            .allowsHitTesting(!appState.isScreenLocked)
 
             if appState.isScreenLocked {
                 LockScreenOverlayView(appState: appState, themeManager: themeManager) {
@@ -237,12 +238,36 @@ private struct SecuritySettingsTab: View {
     @State private var localModalMode: UnlockSheetMode?
     @State private var isPresentingSecureReset = false
     @State private var isPresentingRestoreBackup = false
+    @State private var isConfirmingStoreUnlock = false
     @State private var isDangerZoneExpanded = false
 
     var body: some View {
         let p = themeManager.palette
 
         Form {
+            if appState.hasWriteLockedStore {
+                Section("配置文件写保护") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(p.error.swiftUIColor)
+                            Text("部分配置文件因加载解析失败已进入写保护，暂停写入以防覆盖原数据。")
+                                .font(themeManager.uiFont(sizeOffset: -1))
+                                .foregroundStyle(p.text.swiftUIColor)
+                        }
+                        Text("损坏文件已自动留存为 `.corrupt-*` 或偏好备份；确认后可解除写保护并重新保存当前内存中的会话与设置。")
+                            .font(themeManager.uiFont(sizeOffset: -2))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        Button("解除写保护并恢复保存") {
+                            isConfirmingStoreUnlock = true
+                        }
+                        .buttonStyle(.bordered)
+                        .pointingHandCursor()
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
             Section("软件全局密码锁") {
                 HStack {
                     Text("当前状态")
@@ -371,14 +396,45 @@ private struct SecuritySettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .sheet(item: $localModalMode) { mode in
+        .onChange(of: appState.isScreenLocked) { _, locked in
+            if locked {
+                localModalMode = nil
+                isPresentingSecureReset = false
+                isPresentingRestoreBackup = false
+                isConfirmingStoreUnlock = false
+            }
+        }
+        .sheet(item: Binding(
+            get: { appState.isScreenLocked ? nil : localModalMode },
+            set: { localModalMode = $0 }
+        )) { mode in
             MasterPasswordSheetView(mode: mode, appState: appState, themeManager: themeManager)
         }
-        .sheet(isPresented: $isPresentingSecureReset) {
+        .sheet(isPresented: Binding(
+            get: { !appState.isScreenLocked && isPresentingSecureReset },
+            set: { isPresentingSecureReset = $0 }
+        )) {
             VaultResetSheetView(appState: appState, themeManager: themeManager)
         }
-        .sheet(isPresented: $isPresentingRestoreBackup) {
+        .sheet(isPresented: Binding(
+            get: { !appState.isScreenLocked && isPresentingRestoreBackup },
+            set: { isPresentingRestoreBackup = $0 }
+        )) {
             VaultRestoreBackupSheetView(appState: appState, themeManager: themeManager)
+        }
+        .alert(
+            "确认解除配置写保护并重置损坏文件？",
+            isPresented: Binding(
+                get: { !appState.isScreenLocked && isConfirmingStoreUnlock },
+                set: { isConfirmingStoreUnlock = $0 }
+            )
+        ) {
+            Button("确认解除并恢复保存", role: .destructive) {
+                appState.unlockWriteLockedStoresAndResetCorrupted()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("损坏的原配置文件已自动保留为 `.corrupt-*` 备份文件。解除写保护后将移除无法解析的损坏文件，并允许重新保存当前会话与设置。")
         }
     }
 

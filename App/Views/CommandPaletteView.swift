@@ -55,7 +55,7 @@ struct CommandPaletteView: View {
             },
         ]
 
-        if let tab = appState.activeTab {
+        if appState.activeEditorTab == nil, let tab = appState.activeTab {
             actions.append(
                 .action(id: "rename-tab", icon: "pencil", title: "重命名当前标签...", shortcut: nil) {
                     appState.terminalTabPendingRename = tab
@@ -117,19 +117,6 @@ struct CommandPaletteView: View {
                         appState.portForwardingSession = tab.session
                     }
                 )
-                actions.append(
-                    .action(id: "toggle-files", icon: "folder", title: "切换远端文件面板", shortcut: "⌘⇧F") {
-                        appState.toggleFilePanel()
-                    }
-                )
-                actions.append(
-                    .action(id: "open-dual-pane", icon: "macwindow.on.rectangle", title: "打开双栏 SFTP 文件窗口", shortcut: nil) {
-                        if appState.requestAccessToRemoteFileManager() {
-                            _ = appState.ensureFileManager(for: tab.session.id)
-                            openWindow(id: "file-manager", value: tab.session.id)
-                        }
-                    }
-                )
             }
 
             for qc in appState.quickCommands {
@@ -139,6 +126,24 @@ struct CommandPaletteView: View {
                     }
                 )
             }
+        }
+
+        let sshSessionID: UUID? = appState.activeEditorTab?.sessionID
+            ?? (appState.activeTab?.session.protocolType == .ssh ? appState.activeTab?.session.id : nil)
+        if let sshSessionID {
+            actions.append(
+                .action(id: "toggle-files", icon: "folder", title: "切换远端文件面板", shortcut: "⌘⇧F") {
+                    appState.toggleFilePanel()
+                }
+            )
+            actions.append(
+                .action(id: "open-dual-pane", icon: "macwindow.on.rectangle", title: "打开双栏 SFTP 文件窗口", shortcut: nil) {
+                    if appState.requestAccessToRemoteFileManager() {
+                        _ = appState.ensureFileManager(for: sshSessionID)
+                        openWindow(id: "file-manager", value: sshSessionID)
+                    }
+                }
+            )
         }
 
         for theme in ThemeID.allCases {
